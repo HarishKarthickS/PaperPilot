@@ -1,6 +1,8 @@
 # PaperPilot
 
-PaperPilot is a teacher-facing AI assessment creator with a quiet grayscale workspace, focused orange actions, a mobile navigation treatment, and a document-style question paper view.
+PaperPilot helps teachers create question papers and answer keys from study material, review generated content, and export PDFs.
+
+[Open the web app](https://veda-ai-assignment-web-sepia.vercel.app) — application access requires an account.
 
 ## What Is Included
 
@@ -141,7 +143,7 @@ npm run typecheck
 npm run build
 ```
 
-Tests cover shared validation arithmetic and interactive stepper boundaries as a base. The architecture isolates API services and workers for further mocked OpenRouter, Redis, MongoDB, file authorization, and Playwright coverage.
+The repository includes contract validation, API/service, generation-integrity, RAG, UI component, and browser-smoke tests. Provider-backed behavior requires its configured services. Run the commands above for current results; a GitHub Actions workflow is not currently included.
 
 ## Deployment
 
