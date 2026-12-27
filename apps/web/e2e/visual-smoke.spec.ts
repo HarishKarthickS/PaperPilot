@@ -184,3 +184,28 @@ test("library opens a paper and prepares the answer key for the current revision
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(testInfo.project.use.viewport?.width ?? 1440);
   await page.screenshot({ path: testInfo.outputPath("paper-revision.png"), fullPage: true });
 });
+
+test("study material retries the same draft and replaces it with a fresh draft", async ({ page }) => {
+  await signInFixture(page);
+  const drafts: string[] = [];
+  await page.route("**/api/files/upload", async (route) => {
+    const request = route.request();
+    drafts.push(request.headers()["x-source-draft-id"]);
+    expect(request.headers()["content-type"]).toBe("text/plain");
+    expect(request.headers()["x-file-name"]).toBe(drafts.length < 3 ? "lesson%20notes.txt" : "replacement.txt");
+    expect(request.postData()).toBe("Electricity lesson notes");
+    await route.fulfill(drafts.length === 1
+      ? { status: 503, json: { error: "Upload interrupted. Please retry." } }
+      : { status: 201, json: { sourceDocumentId: "source-1", extractionStatus: "queued" } });
+  });
+  await page.goto("/assignments/new");
+  await page.getByLabel("Study material", { exact: true }).setInputFiles({ name: "lesson notes.txt", mimeType: "text/plain", buffer: Buffer.from("Electricity lesson notes") });
+  await expect(page.getByRole("alert").filter({ hasText: "Upload interrupted. Please retry." })).toHaveText("Upload interrupted. Please retry.");
+  await page.getByRole("button", { name: "Retry upload", exact: true }).click();
+  await expect(page.getByText("Attached · choose to replace", { exact: false })).toBeVisible();
+  expect(drafts[1]).toBe(drafts[0]);
+  await page.getByLabel("Study material", { exact: true }).setInputFiles({ name: "replacement.txt", mimeType: "text/plain", buffer: Buffer.from("Electricity lesson notes") });
+  await expect.poll(() => drafts.length).toBe(3);
+  expect(drafts[2]).not.toBe(drafts[0]);
+  await expect(page.getByText("Attached · choose to replace", { exact: false })).toBeVisible();
+});

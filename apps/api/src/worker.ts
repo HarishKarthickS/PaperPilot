@@ -13,13 +13,13 @@ async function startWorkerProcess() {
   const workers = startWorkers();
   logger.info({ count: workers.length }, "PaperPilot workers listening");
 
-  // Start a lightweight HTTP server so Render's free Web Service tier doesn't kill the container
-  // and so you can ping it to prevent cold starts.
+  // A real job request can wake this free demo through its health endpoint.
+  // Continuous background processing still needs an always-on worker plan.
   const app = express();
   app.get("/health", (_req, res) => res.json({ service: "vedaai-worker", status: "healthy" }));
   
-  const port = process.env.PORT || 4001;
-  app.listen(port, () => {
+  const port = Number(process.env.PORT || 4001);
+  app.listen(port, "0.0.0.0", () => {
     logger.info(`Worker health server listening on port ${port}`);
   });
 }

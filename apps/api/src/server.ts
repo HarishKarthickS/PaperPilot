@@ -18,7 +18,7 @@ async function startServer() {
   }
   const server = createServer(createApp());
   createSocketServer(server);
-  server.listen(env.PORT, () => logger.info({ port: env.PORT }, "PaperPilot API listening"));
+  server.listen(env.PORT, "0.0.0.0", () => logger.info({ port: env.PORT }, "PaperPilot API listening"));
 }
 
 startServer().catch((error) => {

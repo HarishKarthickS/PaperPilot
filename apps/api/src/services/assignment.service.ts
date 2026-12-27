@@ -6,6 +6,7 @@ import { logger } from "../config/logger.js";
 import { generationQueue, pdfQueue } from "../queues/index.js";
 import { ApiError } from "../utils/http.js";
 import { repairPaperForAssignment } from "./ai.service.js";
+import { wakeWorker } from "./worker-wakeup.service.js";
 
 type Actor = { userId: string; workspaceId: string; role: string };
 const createAssignmentRequestSchema = createAssignmentSchema.extend({
@@ -184,6 +185,7 @@ export async function startGenerationRun(
       { runId: run.id, assignmentId, actor, target },
       { jobId: run.id, attempts: 3, backoff: { type: "exponential", delay: 1500 } },
     );
+    void wakeWorker();
   } catch (error) {
     const message = "Generation could not be started. Try again shortly.";
     await Promise.all([
@@ -230,6 +232,7 @@ export async function requestPdfExport(
       attempts: 2,
       backoff: { type: "exponential", delay: 1000 },
     });
+    void wakeWorker();
   } catch (error) {
     const message = "PDF preparation could not be started. Try again shortly.";
     await PdfExport.findOneAndUpdate({ _id: exportJob.id, status: "queued" }, { status: "failed", error: message });

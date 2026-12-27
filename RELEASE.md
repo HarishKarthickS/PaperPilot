@@ -1,5 +1,11 @@
 # Teacher workspace release
 
+## Free private-storage release
+
+The current rollout replaces paid-only new UploadThing uploads with private MongoDB GridFS storage in the existing database. It adds authenticated binary source uploads, concurrency-safe byte/file quotas, idempotent retries, direct private extraction, private PDF exports and scoped five-minute download links. The worker can be woken by an actual queued job when running on free demo hosting. See [configuration, migration gates and limits](docs/free-private-storage.md). Existing legacy records are preserved; any existing provider objects still require a reviewed private migration before startup can pass.
+
+The UploadThing instructions below describe the legacy provider path. They are not a requirement for new files when `STORAGE_PROVIDER=mongodb`.
+
 PaperPilot now has a searchable, paged assignment catalogue with status filters and archive confirmation, a library limited to generated revisions, and clearer upload, generation, revision, retry and PDF export states. Creator handoff waits for the upload callback and preserves the draft when a request fails. Student and answer-key downloads follow the current revision.
 
 New source files and exports request private ACLs; workspace-checked endpoints issue five-minute signed access. Replayed upload callbacks preserve an existing file record. Question integrity checks reject invented multiple-choice filler rather than publishing misleading options.

@@ -15,7 +15,7 @@ import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import { NumberStepper } from "@/components/number-stepper";
 import { apiRequest } from "@/lib/api";
-import { uploadFiles } from "@/lib/uploadthing";
+import { uploadStudyMaterialFile, validateStudyMaterial } from "@/lib/source-upload";
 import { defaultAssignment, useAssignmentDraft } from "@/store/assignment-draft";
 
 function endOfDay(date: string) {
@@ -72,6 +72,7 @@ export default function CreateAssignmentPage() {
   const [createdId, setCreatedId] = useState("");
   const uploadController = useRef<AbortController | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const selectedMaterial = useRef<{ file: File; sourceDraftId: string } | null>(null);
   const [dictationError, setDictationError] = useState("");
   const recognitionRef = useRef<any>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -169,18 +170,19 @@ export default function CreateAssignmentPage() {
   async function uploadStudyMaterial(file: File) {
     if (uploadController.current) return;
     setSubmitError("");
-    const extension = file.name.split(".").pop()?.toLowerCase();
-    const sizeLimit = extension === "txt" ? 2 : 10;
-    if (!extension || !["pdf", "docx", "txt"].includes(extension) || file.size === 0 || file.size > sizeLimit * 1024 * 1024) {
-      setSubmitError("Choose a readable PDF or DOCX up to 10 MB, or a TXT file up to 2 MB.");
+    try { validateStudyMaterial(file); } catch (problem) {
+      setSubmitError(problem instanceof Error ? problem.message : "Choose a readable study material file.");
       return;
     }
-
-    const sourceDraftId = crypto.randomUUID();
+    const selection = selectedMaterial.current?.file === file
+      ? selectedMaterial.current
+      : { file, sourceDraftId: crypto.randomUUID() };
+    selectedMaterial.current = selection;
+    const { sourceDraftId } = selection;
     const controller = new AbortController();
     uploadController.current = controller;
     setUploadProgress(0);
-    const timeout = window.setTimeout(() => controller.abort(new Error("Upload confirmation timed out. Choose the file to try again.")), 120_000);
+    const timeout = window.setTimeout(() => controller.abort(new Error("Upload timed out. Retry the upload to continue.")), 120_000);
     setMaterialUpload({
       sourceDraftId,
       fileName: file.name,
@@ -189,20 +191,9 @@ export default function CreateAssignmentPage() {
     });
 
     try {
-      await uploadFiles("studyMaterial", {
-        files: [file],
-        input: { sourceDraftId },
-        signal: controller.signal,
-        onUploadProgress: ({ progress }) => setUploadProgress(Math.round(progress)),
-      });
-      // Only the application webhook confirms there is a source record to attach.
-      while (true) {
-        controller.signal.throwIfAborted();
-        const document = await apiRequest<{ _id: string; extractionStatus?: string } | null>(`/source-documents/pending/${sourceDraftId}`, { signal: controller.signal });
-        if (document?.extractionStatus === "failed") throw new Error("Couldn’t read this material. Replace it with a text-based file or remove it to continue.");
-        if (document?._id) break;
-        await new Promise((resolve) => window.setTimeout(resolve, 1500));
-      }
+      const result = await uploadStudyMaterialFile(file, sourceDraftId, controller.signal, setUploadProgress);
+      if (result.extractionStatus === "failed") throw new Error("Couldn’t read this material. Retry the upload or replace it with a text-based file.");
+      if (uploadController.current !== controller) return;
       setMaterialUpload({
         sourceDraftId,
         fileName: file.name,
@@ -319,6 +310,7 @@ export default function CreateAssignmentPage() {
               ref={uploadInput}
               hidden
               type="file"
+              aria-label="Study material"
               accept=".pdf,application/pdf,.txt,text/plain,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -343,7 +335,7 @@ export default function CreateAssignmentPage() {
                 <>
                   <span className="flex max-w-full items-center gap-2 font-semibold"><FileText aria-hidden="true" size={18} className="shrink-0" /> <span className="break-all">{materialUpload.fileName}</span></span>
                   <span className="mt-2 text-sm text-[#4d6054]">
-                    {(materialUpload.fileSize / 1024 / 1024).toFixed(2)} MB · {materialUpload.status === "uploading" ? uploadProgress >= 100 ? "Confirming upload…" : `Uploading ${uploadProgress}%` : materialUpload.status === "uploaded" ? "Attached · choose to replace" : "Upload failed · choose to retry"}
+                    {(materialUpload.fileSize / 1024 / 1024).toFixed(2)} MB · {materialUpload.status === "uploading" ? uploadProgress >= 100 ? "Saving material…" : `Uploading ${uploadProgress}%` : materialUpload.status === "uploaded" ? "Attached · choose to replace" : "Upload failed · retry or choose to replace"}
                   </span>
                 </>
               ) : (
@@ -353,9 +345,13 @@ export default function CreateAssignmentPage() {
                 </>
               )}
             </button>
-            {materialUpload?.status === "uploading" && <p role="status" className="mt-2 text-sm text-[#4d6054]">You can fill in the paper details while the file uploads.</p>}
+            {materialUpload?.status === "uploading" && <>
+              <p role="status" className="mt-2 text-sm text-[#4d6054]">{uploadProgress >= 100 ? "Saving material…" : `Uploading ${uploadProgress}%.`} You can fill in the paper details while the file uploads.</p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => uploadController.current?.abort(new Error("Upload cancelled. Retry or remove the material to continue."))}>Cancel upload</Button>
+            </>}
+            {materialUpload?.status === "failed" && <Button type="button" variant="secondary" size="sm" className="mt-2" onClick={() => { if (selectedMaterial.current) void uploadStudyMaterial(selectedMaterial.current.file); }}>Retry upload</Button>}
             {materialUpload && materialUpload.status !== "uploading" && (
-              <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => { setMaterialUpload(null); setSubmitError(""); }}>Remove material</Button>
+              <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => { selectedMaterial.current = null; setMaterialUpload(null); setSubmitError(""); }}>Remove material</Button>
             )}
             <div className="my-6">
               <Label htmlFor="dueDate">Due Date</Label>

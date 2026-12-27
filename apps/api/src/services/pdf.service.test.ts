@@ -29,10 +29,17 @@ vi.mock("../models/index.js", () => ({
 vi.mock("./file.service.js", () => ({
   uploadPrivateFile: vi.fn().mockResolvedValue({ data: { key: "pdf-key" } }),
 }));
+vi.mock("./mongo-storage.service.js", () => ({
+  MAX_PRIVATE_FILE_BYTES: 10 * 1024 * 1024,
+  saveMongoFile: vi.fn().mockResolvedValue({ fileKey: "mongo:0123456789abcdef01234567" }),
+  deleteMongoFile: vi.fn().mockResolvedValue(undefined),
+}));
 
 import { AssessmentRevision, Assignment, PdfExport, Workspace } from "../models/index.js";
 import { uploadPrivateFile } from "./file.service.js";
 import { buildAndStorePdf } from "./pdf.service.js";
+import { env } from "../config/env.js";
+import { deleteMongoFile, saveMongoFile } from "./mongo-storage.service.js";
 
 const assignment = {
   _id: "assignment-1",
@@ -91,6 +98,7 @@ function mockExport(variant: "student" | "teacher" = "student") {
 describe("pdf service", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    env.STORAGE_PROVIDER = "uploadthing";
     mockState.lastDefinition = undefined;
     vi.mocked(Assignment.findById).mockReturnValue(leanResult(assignment) as any);
     vi.mocked(AssessmentRevision.findById).mockReturnValue(leanResult(validRevision) as any);
@@ -144,6 +152,30 @@ describe("pdf service", () => {
 
     expect(artifact.status).toBe("failed");
     expect(artifact.error).toMatch(/exactly four/);
+    expect(uploadPrivateFile).not.toHaveBeenCalled();
+  });
+
+  it.each(["student", "teacher"] as const)("stores the %s PDF directly in MongoDB without external uploads", async (variant) => {
+    env.STORAGE_PROVIDER = "mongodb";
+    const artifact = mockExport(variant);
+    vi.mocked(PdfExport.findById).mockResolvedValue(artifact as any);
+    await buildAndStorePdf(artifact.id);
+    expect(artifact.status).toBe("completed");
+    expect(artifact.fileKey).toBe("mongo:0123456789abcdef01234567");
+    expect(saveMongoFile).toHaveBeenCalledWith(Buffer.from("pdf"), { workspaceId: "workspace-1", fileName: `numbers-quiz-${variant}.pdf`, fileType: "application/pdf", purpose: "pdf" });
+    expect(uploadPrivateFile).not.toHaveBeenCalled();
+    await buildAndStorePdf(artifact.id);
+    expect(saveMongoFile).toHaveBeenCalledOnce();
+  });
+
+  it("cleans up only its newly stored MongoDB PDF when recording the export fails", async () => {
+    env.STORAGE_PROVIDER = "mongodb";
+    const artifact = mockExport();
+    artifact.save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("database write failed")).mockResolvedValueOnce(undefined);
+    vi.mocked(PdfExport.findById).mockResolvedValue(artifact as any);
+    await expect(buildAndStorePdf(artifact.id)).rejects.toThrow("database write failed");
+    expect(deleteMongoFile).toHaveBeenCalledExactlyOnceWith("mongo:0123456789abcdef01234567", "workspace-1");
+    expect(artifact.status).toBe("failed");
     expect(uploadPrivateFile).not.toHaveBeenCalled();
   });
 });

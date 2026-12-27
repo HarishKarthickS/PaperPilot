@@ -8,7 +8,7 @@ PaperPilot helps teachers create question papers and answer keys from study mate
 
 - Administrator and teacher authentication with expiring invitation links.
 - Assessment creation with validation, question totals, study-material upload, and generation preferences.
-- Private UploadThing storage for source documents and generated PDFs.
+- Private MongoDB GridFS storage for source documents and PDFs, with workspace access and storage caps.
 - BullMQ workers for document extraction, OpenRouter assessment generation, and PDF export.
 - Socket.IO progress updates and immutable paper revisions for regeneration and manual changes.
 - Student-paper and teacher-answer-key PDF exports in a protected access flow.
@@ -22,17 +22,17 @@ flowchart LR
   Web <-->|Socket.IO progress| API
   API --> Mongo["MongoDB"]
   API --> Redis["Redis / BullMQ"]
-  API --> UT["UploadThing private files"]
+  API --> Files["Private GridFS files in MongoDB"]
   Redis --> Worker["BullMQ worker"]
   Worker --> OpenRouter["OpenRouter structured AI"]
   Worker --> Mongo
-  Worker --> UT
+  Worker --> Files
   Worker -->|Redis socket emitter| API
 ```
 
 The API creates durable assignment and run records before queueing work. Workers never expose an LLM response directly: generated JSON is schema-constrained at OpenRouter, parsed with shared Zod contracts, checked against required marks and question counts, then written as an immutable revision.
 
-New study materials and PDFs use UploadThing's private ACL. The database stores file keys, and workspace-authorized PaperPilot endpoints issue signed URLs that expire after five minutes. Review the deployment requirements before serving previously uploaded files.
+New study materials and PDFs can use private GridFS files in the existing MongoDB database. Workspace-authorized endpoints issue five-minute signed download capabilities; there is no public file bucket. Atomic byte/file quotas and idempotent upload retries protect the free storage budget. Review the [storage switch and limits](docs/free-private-storage.md) before serving legacy files.
 
 ## Repository
 
@@ -46,7 +46,7 @@ docker-compose.yml    MongoDB, Redis, API, worker and web services
 
 ## Local Setup
 
-Prerequisites: Node.js 20+ and Docker Desktop for MongoDB/Redis, or reachable MongoDB and Redis instances.
+Prerequisites: Node.js 22+ and Docker Desktop for MongoDB/Redis, or reachable MongoDB and Redis-compatible instances.
 
 1. Install dependencies:
 
@@ -63,7 +63,7 @@ Prerequisites: Node.js 20+ and Docker Desktop for MongoDB/Redis, or reachable Mo
 3. Supply required credentials in `.env`:
 
    - `OPENROUTER_API_KEY` and a structured-output-capable `OPENROUTER_MODEL`.
-   - `UPLOADTHING_TOKEN`; enable ACL overrides in UploadThing because uploaded material and PDFs are private.
+   - `STORAGE_PROVIDER=mongodb` and the public API origin; the example uses bounded private storage without an additional provider subscription.
    - long random `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values.
 
 4. Start infrastructure and application:
@@ -78,14 +78,14 @@ Prerequisites: Node.js 20+ and Docker Desktop for MongoDB/Redis, or reachable Mo
 
 ## Environment
 
-`NEXT_PUBLIC_API_URL` must be visible to the browser. The API requires MongoDB, Redis, JWT secrets, OpenRouter, UploadThing, and `WEB_ORIGIN`. The API intentionally refuses to start without AI and private file configuration; generated papers are never replaced with fake provider output.
+`NEXT_PUBLIC_API_URL` must be visible to the browser. Configure MongoDB, Redis/Valkey, JWT secrets, OpenRouter, `WEB_ORIGIN`, `STORAGE_PROVIDER` and `PUBLIC_API_ORIGIN`. MongoDB mode does not require a new UploadThing subscription. Its token is needed only when inventorying legacy UploadThing references. The legacy uploadthing provider still requires its private-file entitlement. Generated papers are never replaced with fake provider output.
 
 ## Workflows
 
 1. An administrator signs up and creates a school workspace.
 2. The administrator shares an expiring teacher invite link.
 3. A teacher builds an assessment and optionally attaches a text-based PDF or DOCX up to 10 MB, or a TXT file up to 2 MB.
-4. UploadThing stores the file privately; a worker extracts readable context.
+4. The authenticated API stores the file privately; a worker reads its bytes and extracts context.
 5. OpenRouter generates strict structured sections and questions; live events update the UI.
 6. The teacher edits or regenerates content as new revisions, then prepares and opens the student paper or teacher answer key from the current revision.
 7. The teacher searches by title, subject, or class, filters assignments by status, and confirms any archive from the assignment list. The library includes papers with a generated revision.
@@ -151,11 +151,11 @@ The repository includes contract validation, API/service, generation-integrity, 
 
 ## Deployment
 
-- Deploy `apps/web` to Vercel with `NEXT_PUBLIC_API_URL` set to the public Railway API URL.
-- Deploy the `apps/api` Dockerfile twice on Railway: once with the default API command, once with `node apps/api/dist/worker.js`.
-- Connect both Railway services to MongoDB Atlas and managed Redis using identical application secrets.
-- Set `WEB_ORIGIN` to the Vercel origin and configure UploadThing callback/API origins for the deployed Express host.
-- Enable private ACL overrides in the UploadThing app. For existing deployments, use the provider console or approved operations tooling to audit older source and export objects and convert any remaining public objects to private. Deploy signed-link support with the ACL change and verify that old unsigned URLs are denied. [UploadThing access controls](https://docs.uploadthing.com/concepts/regions-acl)
+- Deploy `apps/web` to Vercel with `NEXT_PUBLIC_API_URL` set to the public API URL.
+- Deploy the API and worker as separate processes. The current demo uses Render, the existing MongoDB database and a dedicated free Aiven Valkey queue with TLS and `noeviction`.
+- Use identical application secrets and database/queue settings on both processes. Set `WEB_ORIGIN` to the Vercel origin and `PUBLIC_API_ORIGIN` to the API origin.
+- Select `STORAGE_PROVIDER=mongodb` on both processes. Keep storage budgets within the existing database allocation and back up file bytes with the other database records.
+- For a storage switch, keep the reviewed inventory/private-probe release gate enabled. It stops if legacy objects still need migration; it never silently leaves public copies behind or deletes original records. After a successful release and hosted verification, switch the one-time flag off. [Migration and free-host details](docs/free-private-storage.md).
 - In staging, confirm an upload reaches the extraction worker, a generated paper can be edited and exported in both PDF variants, another workspace cannot obtain the link, and the signed access expires. Verify the optional Study Chat path with pgvector if you enable it.
 
 ## Tradeoffs
