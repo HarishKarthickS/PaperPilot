@@ -176,11 +176,13 @@ apiRouter.get("/source-documents/pending/:draftId", asyncHandler(async (request,
   const source = await SourceDocument.findOne({
     sourceDraftId: routeParam(request, "draftId"),
     workspaceId: request.auth!.workspaceId,
+    uploadedBy: request.auth!.userId,
     assignmentId: { $exists: false },
   }).select("_id sourceDraftId fileName fileSize extractionStatus").lean();
   response.json(source ?? null);
 }));
 apiRouter.get("/files/:fileId/access", asyncHandler(async (request, response) => {
+  response.set("Cache-Control", "no-store");
   response.json(await issueSourceFileAccess(routeParam(request, "fileId"), request.auth!.workspaceId));
 }));
 
@@ -199,6 +201,7 @@ apiRouter.get("/assignments/:assignmentId/exports", asyncHandler(async (request,
   );
 }));
 apiRouter.get("/assignments/:assignmentId/exports/:exportId/access", asyncHandler(async (request, response) => {
+  response.set("Cache-Control", "no-store");
   response.json(
     await issuePdfAccess(routeParam(request, "exportId"), routeParam(request, "assignmentId"), request.auth!.workspaceId),
   );

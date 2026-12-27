@@ -11,15 +11,14 @@ const f = createUploadthing();
 
 export const uploadRouter: FileRouter = {
   studyMaterial: f({
-    image: { maxFileSize: "16MB", maxFileCount: 1, acl: "public-read" },
-    pdf: { maxFileSize: "16MB", maxFileCount: 1, acl: "public-read" },
-    text: { maxFileSize: "2MB", maxFileCount: 1, acl: "public-read" },
+    pdf: { maxFileSize: "16MB", maxFileCount: 1, acl: "private" },
+    text: { maxFileSize: "2MB", maxFileCount: 1, acl: "private" },
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
       maxFileSize: "16MB",
       maxFileCount: 1,
-      acl: "public-read",
+      acl: "private",
     },
-  })
+  }, { awaitServerData: false })
     .input(z.object({ sourceDraftId: z.string().min(1) }))
     .middleware(async ({ req, input }) => {
       if (!env.UPLOADTHING_TOKEN) {
@@ -38,11 +37,16 @@ export const uploadRouter: FileRouter = {
         throw new UploadThingError("Study material must not exceed 10MB.");
       }
       const existing = await SourceDocument.findOne({
-        sourceDraftId: metadata.sourceDraftId,
         workspaceId: metadata.workspaceId,
         uploadedBy: metadata.userId,
-        assignmentId: { $exists: false },
+        $or: [
+          { fileKey: file.key },
+          { sourceDraftId: metadata.sourceDraftId, assignmentId: { $exists: false } },
+        ],
       });
+      if (existing?.fileKey === file.key) {
+        return { sourceDocumentId: existing.id, extractionStatus: existing.extractionStatus };
+      }
       if (existing) {
         await deletePrivateFile(existing.fileKey);
         await existing.deleteOne();
@@ -56,7 +60,14 @@ export const uploadRouter: FileRouter = {
         fileType: file.type,
         fileSize: file.size,
       });
-      await extractionQueue.add("extract", { sourceDocumentId: source.id }, { attempts: 2 });
+      try {
+        await extractionQueue.add("extract", { sourceDocumentId: source.id }, { jobId: source.id, attempts: 2 });
+      } catch {
+        await SourceDocument.findOneAndUpdate({ _id: source.id, extractionStatus: "queued" }, {
+          extractionStatus: "failed",
+          extractionError: "Could not start document analysis.",
+        });
+      }
       return { sourceDocumentId: source.id, extractionStatus: source.extractionStatus };
     }),
 };

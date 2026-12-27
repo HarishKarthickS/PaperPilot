@@ -11,5 +11,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/assignments/:path*", "/workspace/:path*", "/settings/:path*"],
+  matcher: ["/dashboard/:path*", "/assignments/:path*", "/library/:path*", "/study-chat/:path*", "/workspace/:path*", "/settings/:path*"],
 };

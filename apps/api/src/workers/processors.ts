@@ -184,10 +184,13 @@ async function extractText(job: Job<{ sourceDocumentId: string }>) {
       text = (await pdfParse(bytes)).text;
     } else if (source.fileType.includes("wordprocessingml")) {
       text = (await mammoth.extractRawText({ buffer: bytes })).value;
-    } else {
+    } else if (source.fileType.startsWith("text/")) {
       text = bytes.toString("utf8");
+    } else {
+      throw new Error("The source format does not contain supported text.");
     }
     source.extractedText = text.replace(/\s+/g, " ").trim().slice(0, 50_000);
+    if (!source.extractedText) throw new Error("No readable text was found in the source document.");
     source.extractionStatus = "completed";
     await source.save();
     logger.info(

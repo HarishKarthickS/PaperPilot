@@ -29,6 +29,8 @@ type UploadedPrivateFile = {
   } | null;
 };
 
+const FILE_ACCESS_SECONDS = 5 * 60;
+
 function getUtapi() {
   if (!env.UPLOADTHING_TOKEN) {
     throw new ApiError(503, "File storage is not configured. Add UPLOADTHING_TOKEN to .env.");
@@ -40,19 +42,15 @@ function getUtapi() {
 export async function issueSourceFileAccess(fileId: string, workspaceId: string) {
   const file = await SourceDocument.findOne({ _id: fileId, workspaceId });
   if (!file) throw new ApiError(404, "File not found.");
-  const result = await getUtapi().getFileUrls(file.fileKey);
-  const publicUrl = result.data[0]?.url;
-  if (!publicUrl) throw new ApiError(404, "File URL is not available.");
-  return { url: publicUrl, ufsUrl: publicUrl };
+  const { ufsUrl } = await getUtapi().generateSignedURL(file.fileKey, { expiresIn: FILE_ACCESS_SECONDS });
+  return { url: ufsUrl, ufsUrl };
 }
 
 export async function issuePdfAccess(exportId: string, assignmentId: string, workspaceId: string) {
   const artifact = await PdfExport.findOne({ _id: exportId, assignmentId, workspaceId, status: "completed" });
   if (!artifact?.fileKey) throw new ApiError(404, "PDF export is not available.");
-  const result = await getUtapi().getFileUrls(artifact.fileKey);
-  const publicUrl = result.data[0]?.url;
-  if (!publicUrl) throw new ApiError(404, "PDF URL is not available.");
-  return { url: publicUrl, ufsUrl: publicUrl };
+  const { ufsUrl } = await getUtapi().generateSignedURL(artifact.fileKey, { expiresIn: FILE_ACCESS_SECONDS });
+  return { url: ufsUrl, ufsUrl };
 }
 
 export async function deletePrivateFile(fileKey: string) {

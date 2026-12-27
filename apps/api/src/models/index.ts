@@ -245,7 +245,7 @@ const activityEventSchema = new Schema(
 );
 
 function registeredModel(name: string, schema: Schema): Model<any> {
-  return (mongoose.models[name] as Model<any> | undefined) || model<any>(name, schema);
+  return (mongoose.models[name] as Model<any> | undefined) || model<any, Model<any>>(name, schema);
 }
 
 export const User = registeredModel("User", userSchema);

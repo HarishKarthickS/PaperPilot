@@ -24,8 +24,12 @@ export default function LoginPage() {
     setError("");
     try {
       await apiRequest("/auth/login", { method: "POST", body: JSON.stringify(values) });
-      const nextPage = new URLSearchParams(window.location.search).get("next") || "/assignments";
-      router.replace(nextPage);
+      const requestedPath = new URLSearchParams(window.location.search).get("next");
+      const destination = requestedPath?.startsWith("/") ? new URL(requestedPath, window.location.origin) : null;
+      const path = destination?.origin === window.location.origin && !destination.pathname.startsWith("//")
+        ? `${destination.pathname}${destination.search}${destination.hash}`
+        : "/dashboard";
+      router.replace(path);
       router.refresh();
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Could not sign in.");

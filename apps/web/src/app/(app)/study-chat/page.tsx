@@ -55,10 +55,11 @@ function statusLabel(status?: string) {
 function pairMessages(messages: ChatMessage[]) {
   const pairs: { user: ChatMessage; assistant?: ChatMessage }[] = [];
   for (const message of messages) {
+    const current = pairs.at(-1);
     if (message.role === "user") {
       pairs.push({ user: message });
-    } else if (pairs.length && !pairs[pairs.length - 1].assistant) {
-      pairs[pairs.length - 1].assistant = message;
+    } else if (current && !current.assistant) {
+      current.assistant = message;
     } else {
       pairs.push({ user: { ...message, role: "user", content: "" }, assistant: message });
     }
@@ -94,6 +95,7 @@ export default function StudyChatPage() {
     queryKey: ["study-chat-session", sessionId],
     queryFn: () => apiRequest<SessionResponse>(`/study-chat/sessions/${sessionId}`),
     enabled: Boolean(sessionId),
+    refetchInterval: (query) => ["queued", "processing"].includes(query.state.data?.source?.ragIndexStatus ?? "") ? 2500 : false,
   });
 
   useEffect(() => {
@@ -126,6 +128,9 @@ export default function StudyChatPage() {
       ),
     onSuccess: (data) => {
       setLocalMessages((current) => [...current, data.userMessage, data.assistantMessage]);
+      queryClient.setQueryData<SessionResponse>(["study-chat-session", sessionId], (current) =>
+        current ? { ...current, messages: [...current.messages, data.userMessage, data.assistantMessage] } : current,
+      );
       setDraft("");
     },
   });
@@ -133,7 +138,7 @@ export default function StudyChatPage() {
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
-    if (!content || !sessionId || sendMessage.isPending) return;
+    if (!content || !sessionId || sendMessage.isPending || indexStatus !== "completed") return;
     sendMessage.mutate(content);
   }
 
@@ -145,25 +150,22 @@ export default function StudyChatPage() {
     );
   }
 
-  if (!features.data?.studyChatAvailable) {
+  if (features.isError || !features.data?.studyChatAvailable) {
     return (
       <section className="mx-auto max-w-[760px] py-6 md:py-8">
         <PaperSheet className="px-6 py-10 md:px-12 md:py-12">
           <header className="text-center">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#888]">Study material</p>
-            <h1 className="mt-2 text-2xl font-bold">Study Chat</h1>
+            <h1 className="mt-2 font-serif text-3xl font-semibold">Study Chat</h1>
             <PaperRule className="mx-auto mt-3 max-w-[200px]" />
           </header>
-          <p className="mt-8 text-sm leading-7 text-[#555]">
-            Ask questions about extracted study documents from this same paper view. Study Chat is independent from
-            assessment generation and is not enabled on this server.
-          </p>
-          <p className="mt-4 text-sm leading-7 text-[#555]">
-            To enable it, set <code className="rounded bg-[#f5f5f5] px-1">ENABLE_RAG=true</code>, provide a
-            Postgres pgvector <code className="rounded bg-[#f5f5f5] px-1">DATABASE_URL</code>, and ensure{" "}
-            <code className="rounded bg-[#f5f5f5] px-1">OPENROUTER_API_KEY</code> is set. Then run{" "}
-            <code className="rounded bg-[#f5f5f5] px-1">docker compose up postgres -d</code>.
-          </p>
+          {features.isError ? (
+            <>
+              <p role="alert" className="mt-8 text-sm leading-7 text-[#555]">Couldn’t check whether Study Chat is available. {features.error.message}</p>
+              <Button className="mt-4" variant="secondary" onClick={() => void features.refetch()}>Try again</Button>
+            </>
+          ) : (
+            <p className="mt-8 text-sm leading-7 text-[#555]">Study Chat is unavailable in this workspace. Ask your administrator about enabling it.</p>
+          )}
         </PaperSheet>
       </section>
     );
@@ -171,28 +173,44 @@ export default function StudyChatPage() {
 
   const pairs = pairMessages(localMessages);
   const paperTitle = session.data?.source?.fileName || selectedSource?.fileName || "Study Chat";
+  const indexStatus = selectedSource?.ragIndexStatus || session.data?.source?.ragIndexStatus;
 
   return (
     <section className="mx-auto max-w-[1240px] py-3 md:py-5">
-      <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+      <header className="workspace-heading mb-5 p-5 sm:p-8">
+        <h1 className="workspace-display">Study Chat</h1>
+        <p className="mt-2 text-sm text-[#dbe5df]">Ask a question about an uploaded document and review cited passages.</p>
+      </header>
+      <div className="grid gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
         <PaperSheet className="px-5 py-6 md:px-6 md:py-7">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#888]">Reference list</p>
-          <h2 className="mt-2 text-lg font-bold">Source documents</h2>
+          <h2 className="font-serif text-xl font-semibold">Source documents</h2>
           <PaperRule className="mt-3 max-w-[140px]" />
-          {!sources.data?.length ? (
+          {sources.isError ? (
+            <>
+              <p role="alert" className="mt-5 text-sm text-red-800">{sources.error.message}</p>
+              <Button className="mt-3" size="sm" variant="secondary" onClick={() => void sources.refetch()}>Reload documents</Button>
+            </>
+          ) : sources.isPending ? (
+            <p role="status" className="mt-5 text-sm text-[#4d6054]">Loading documents…</p>
+          ) : !sources.data?.length ? (
             <p className="mt-6 text-sm leading-7 text-[#777]">
               No extracted documents yet. Upload material while creating an assessment, then return here.
             </p>
           ) : (
             <ol className="mt-5 space-y-3">
-              {sources.data.map((source, index) => (
+              {sources.data.map((source) => (
                 <li key={source._id}>
                   <button
                     type="button"
+                    disabled={startSession.isPending || sendMessage.isPending}
+                    aria-pressed={selectedSourceId === source._id}
                     onClick={() => {
                       setSelectedSourceId(source._id);
                       setSessionId("");
                       setLocalMessages([]);
+                      setDraft("");
+                      sendMessage.reset();
+                      startSession.reset();
                     }}
                     className={cn(
                       "w-full rounded-sm border px-3 py-2.5 text-left",
@@ -201,8 +219,8 @@ export default function StudyChatPage() {
                         : "border-[#ececec] hover:border-[#d8d8d8]",
                     )}
                   >
-                    <span className="block text-sm font-medium leading-5">
-                      {index + 1}. {source.fileName}
+                    <span className="block break-all text-sm font-medium leading-5">
+                      {source.fileName}
                     </span>
                     <span className="mt-1 block text-xs text-[#888]">{statusLabel(source.ragIndexStatus)}</span>
                   </button>
@@ -212,20 +230,19 @@ export default function StudyChatPage() {
           )}
           <Button
             className="mt-6 w-full"
-            disabled={!selectedSourceId || startSession.isPending}
+            disabled={!selectedSource || Boolean(sessionId) || startSession.isPending}
             onClick={() => startSession.mutate()}
           >
             {startSession.isPending ? "Opening paper…" : "Open paper"}
           </Button>
           {startSession.isError ? (
-            <p className="mt-2 text-xs text-red-600">{(startSession.error as Error).message}</p>
+            <p role="alert" className="mt-2 text-sm text-red-800">{startSession.error.message}</p>
           ) : null}
         </PaperSheet>
 
         <PaperSheet className="flex min-h-[560px] flex-col px-5 py-7 md:px-10 md:py-10">
           {!sessionId ? (
             <div className="flex flex-1 flex-col items-center justify-center text-center">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#888]">Working paper</p>
               <h2 className="mt-3 text-xl font-bold">Select a document</h2>
               <PaperRule className="mx-auto mt-3 max-w-[160px]" />
               <p className="mt-5 max-w-sm text-sm leading-7 text-[#777]">
@@ -236,14 +253,20 @@ export default function StudyChatPage() {
                 <p className="mt-3 text-xs text-[#999]">Index status: {statusLabel(selectedSource.ragIndexStatus)}</p>
               ) : null}
             </div>
+          ) : session.isError ? (
+            <div className="my-auto">
+              <p role="alert" className="text-sm text-red-800">{session.error.message}</p>
+              <Button className="mt-4" variant="secondary" onClick={() => void session.refetch()}>Reload conversation</Button>
+            </div>
+          ) : session.isPending ? (
+            <p role="status" className="my-auto text-sm text-[#4d6054]">Loading conversation…</p>
           ) : (
             <>
               <header className="text-center">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#888]">Study Chat</p>
-                <h2 className="mt-2 text-xl font-bold leading-snug md:text-[22px]">{paperTitle}</h2>
+                <h2 className="mt-2 break-all font-serif text-xl font-semibold leading-snug md:text-[22px]">{paperTitle}</h2>
                 <PaperRule className="mx-auto mt-3 max-w-[220px]" />
                 <p className="mt-3 text-xs text-[#888]">
-                  Index: {statusLabel(session.data?.source?.ragIndexStatus || selectedSource?.ragIndexStatus)}
+                  Index: {statusLabel(indexStatus)}
                 </p>
               </header>
 
@@ -290,7 +313,7 @@ export default function StudyChatPage() {
                   ))
                 )}
                 {sendMessage.isPending ? (
-                  <p className="text-sm italic text-[#888]">Writing answer…</p>
+                  <p role="status" className="text-sm italic text-[#4d6054]">Writing answer…</p>
                 ) : null}
               </div>
 
@@ -301,20 +324,21 @@ export default function StudyChatPage() {
                 <div className="mt-2 flex gap-2">
                   <input
                     id="study-question"
+                    maxLength={4000}
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
                     placeholder="Ask a question about this material…"
-                    className="h-11 flex-1 rounded-sm border-0 border-b border-[#d8d8d8] bg-transparent px-0 text-sm outline-none focus:border-[#f66c48]"
-                    disabled={sendMessage.isPending}
+                    className="h-11 min-w-0 flex-1 rounded-sm border-0 border-b border-[#d8d8d8] bg-transparent px-0 text-sm focus:border-[#f66c48]"
+                    disabled={sendMessage.isPending || indexStatus !== "completed"}
                   />
-                  <Button type="submit" disabled={sendMessage.isPending || !draft.trim()}>
+                  <Button type="submit" disabled={sendMessage.isPending || indexStatus !== "completed" || !draft.trim()}>
                     <Send size={16} />
                     {sendMessage.isPending ? "Sending" : "Send"}
                   </Button>
                 </div>
               </form>
               {sendMessage.isError ? (
-                <p className="mt-2 text-xs text-red-600">{(sendMessage.error as Error).message}</p>
+                <p role="alert" className="mt-2 text-sm text-red-800">{sendMessage.error.message}</p>
               ) : null}
             </>
           )}

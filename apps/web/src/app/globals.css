@@ -3,10 +3,10 @@
 @tailwind utilities;
 
 :root {
-  --canvas: #eeeeee;
-  --ink: #272727;
-  --muted: #858585;
-  --accent: #f66c48;
+  --canvas: #edf0e9;
+  --ink: #26362d;
+  --muted: #52665a;
+  --accent: #a45e37;
 }
 
 * {
@@ -23,15 +23,9 @@ body {
   margin: 0;
   background: var(--canvas);
   color: var(--ink);
-  font-family: Arial, "Helvetica Neue", sans-serif;
+  font-family: "Segoe UI", Candara, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-y: auto;
-  scrollbar-width: none; /* Firefox */
-  -ms-overflow-style: none; /* IE/Edge */
-}
-
-body::-webkit-scrollbar {
-  display: none; /* Chrome/Safari */
 }
 
 a {
@@ -47,7 +41,47 @@ select {
 }
 
 ::selection {
-  background: #ffd8cc;
+  background: #fae2bb;
+}
+
+:where(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid #9e4a2a;
+  outline-offset: 3px;
+}
+
+.workspace-heading {
+  border-radius: 1rem;
+  color: #fff8e9;
+  background-color: #264438;
+  background-image:
+    linear-gradient(110deg, #264438 10%, transparent 92%),
+    repeating-linear-gradient(0deg, transparent 0 35px, rgba(249, 226, 187, 0.13) 35px 36px);
+}
+
+.workspace-display {
+  font-family: Georgia, "Palatino Linotype", serif;
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+}
+
+.workspace-select {
+  width: 100%;
+  min-height: 3rem;
+  border: 1px solid #d9dfd6;
+  border-radius: 0.5rem;
+  background: white;
+  padding-inline: 0.75rem;
+  color: #26362d;
+  font-size: 0.875rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-sheet *, .paper-toolbar * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .paper-sheet {
