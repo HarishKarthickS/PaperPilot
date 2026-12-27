@@ -14,7 +14,8 @@ try {
   const data = { workspaceId: workspace._id, createdBy: user._id, name: 'Fixture Assessment', subject: 'Science', grade: '8',
     dueDate: new Date('2030-01-01'), timeLimit: 30, questionGroups: [{ type: 'Short Questions', count: 1, marks: 2 }],
     difficultyPreference: 'mixed', bloomsLevel: 'Mixed', totalQuestions: 1, totalMarks: 2 };
-  await assert.rejects(Assignment.create({ ...data, difficultyPreference: 'invalid' }), /validation failed/i);
+  await assert.rejects(Assignment.create({ ...data, difficultyPreference: 'invalid' }),
+    (error) => error instanceof mongoose.Error.ValidationError && error.errors.difficultyPreference?.kind === 'enum');
   const paper = await Assignment.create(data);
   assert.equal(paper.status, 'queued');
   assert.equal(paper.instructions, '');
