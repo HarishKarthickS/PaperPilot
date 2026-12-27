@@ -9,7 +9,11 @@ const commonOptions: RedisOptions = {
   // Aiven Valkey/Redis aggressively drops idle connections.
   // Enabling TCP Keep-Alive ensures connections stay alive without failing with ECONNRESET.
   keepAlive: 10000,
-  ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
+  ...(isTls ? { tls: {
+    rejectUnauthorized: true,
+    servername: new URL(env.REDIS_URL).hostname,
+    ...(env.REDIS_TLS_CA ? { ca: env.REDIS_TLS_CA.replaceAll("\\n", "\n") } : {}),
+  } } : {}),
 };
 
 export const redis = new Redis(env.REDIS_URL, commonOptions);

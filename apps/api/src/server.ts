@@ -7,6 +7,11 @@ import { createSocketServer } from "./socket/server.js";
 
 async function startServer() {
   await connectDatabase();
+  if (env.PAPERPILOT_STORAGE_RELEASE === "apply") {
+    const { releaseStoredFiles } = await import("./services/storage-release.js");
+    const report = await releaseStoredFiles();
+    logger.info(report, "PaperPilot private storage rollout passed");
+  }
   if (ragEnabled()) {
     const { ensureRagSchema } = await import("./services/rag/db.js");
     await ensureRagSchema();

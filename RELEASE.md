@@ -17,3 +17,9 @@ Before merging a release that will auto-deploy, confirm that UploadThing support
 Rehearse the full workflow in staging with MongoDB, Redis, API and worker, OpenRouter and UploadThing: upload, callback, extraction, generation, edit, both PDF variants, link expiry, retry, and denial to a different workspace. Confirm optional Study Chat separately with pgvector. The local fixture suite does not establish real provider availability or model quality. No provider setting, production data, or paid service was changed.
 
 References: [Mongoose 9 migration](https://mongoosejs.com/docs/migrating_to_9.html), [Zod JSON Schema](https://zod.dev/json-schema), [UploadThing access controls](https://docs.uploadthing.com/concepts/regions-acl).
+
+## In-service rollout gate
+
+Set PAPERPILOT_STORAGE_RELEASE=apply on the API service for the first coordinated release. Before opening its HTTP listener, it connects to the existing database, inventories referenced source/export keys, checks that those objects exist, uploads a non-sensitive private probe, and verifies signed access and denial of canonical/legacy unsigned URLs. It then makes only the referenced legacy files private and verifies each. Unrelated UploadThing objects are untouched. The temporary probe is removed. Missing objects or failed privacy checks stop startup; no database records or credentials are exported.
+
+After the aggregate success message is recorded and the live flow passes, set the flag back to off and redeploy so future cold starts do not repeat the migration. NODE_VERSION=22 or the checked-in .node-version keeps the host aligned with CI. For rediss:// connections, certificate validation stays enabled; set REDIS_TLS_CA to the provider's trusted PEM CA only if that provider uses a private CA.
