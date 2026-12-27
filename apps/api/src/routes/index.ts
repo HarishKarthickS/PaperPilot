@@ -1,4 +1,5 @@
-import { Router } from "express";
+import express, { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { inviteSchema, pdfTemplateSchema, pdfVariantSchema } from "@veda/contracts";
 import { requireAuth } from "../middlewares/auth.js";
@@ -31,7 +32,8 @@ import {
   listStudyChatSources,
   postStudyChatMessage,
 } from "../services/study-chat.service.js";
-import { issuePdfAccess, issueSourceFileAccess } from "../services/file.service.js";
+import { issuePdfAccess, issueSourceFileAccess, readSignedMongoFile } from "../services/file.service.js";
+import { uploadSourceBytes, validateSourceUploadHeaders } from "../services/source-upload.service.js";
 import { GenerationRun, PdfExport, SourceDocument } from "../models/index.js";
 import { ApiError, asyncHandler } from "../utils/http.js";
 
@@ -60,7 +62,36 @@ apiRouter.post("/invites/:token/accept", asyncHandler(async (request, response) 
   response.status(201).json(await acceptInvite(routeParam(request, "token"), request.body));
 }));
 
+apiRouter.get("/files/private/:workspaceId/:fileKey", asyncHandler(async (request, response) => {
+  response.set({ "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" });
+  const file = await readSignedMongoFile(routeParam(request, "fileKey"), routeParam(request, "workspaceId"), request.query.token);
+  response.set({ "Content-Type": file.fileType, "Content-Disposition": `attachment; filename="document${file.fileType === "application/pdf" ? ".pdf" : file.fileType === "text/plain" ? ".txt" : ".docx"}"; filename*=UTF-8''${encodeURIComponent(file.fileName).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16)}`)}`, "Content-Length": String(file.bytes.length) });
+  response.send(file.bytes);
+}));
+
 apiRouter.use(requireAuth);
+
+const workspaceUploadLimit = rateLimit({
+  windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false,
+  keyGenerator: (request) => request.auth!.workspaceId,
+  message: { error: "This workspace has made too many upload attempts. Try again in a few minutes." },
+});
+apiRouter.post("/files/upload", workspaceUploadLimit, (request, response, next) => {
+  try {
+    const headers = validateSourceUploadHeaders(request.get("Content-Type"), request.get("X-File-Name"), request.get("X-Source-Draft-Id"));
+    if (request.headers["content-encoding"] && request.headers["content-encoding"] !== "identity") throw new ApiError(415, "Compressed upload bodies are not supported.");
+    // raw-body enforces the limit while reading, including chunked requests, before allocating a combined buffer.
+    express.raw({ type: () => true, limit: headers.limit, inflate: false })(request, response, (error) => {
+      if (error) { next(new ApiError((error as { status?: number }).status === 413 ? 413 : 400, "Study material could not be read within the file size limit.")); return; }
+      next();
+    });
+  } catch (error) { next(error); }
+}, asyncHandler(async (request, response) => {
+  const headers = validateSourceUploadHeaders(request.get("Content-Type"), request.get("X-File-Name"), request.get("X-Source-Draft-Id"));
+  if (!Buffer.isBuffer(request.body)) throw new ApiError(400, "Upload the document as a raw binary body.");
+  const result = await uploadSourceBytes(request.body, headers, request.auth!);
+  response.status(result.replay ? 200 : 201).json({ sourceDocumentId: result.sourceDocumentId, extractionStatus: result.extractionStatus });
+}));
 
 apiRouter.get("/session", asyncHandler(async (request, response) => {
   const { User, Workspace } = await import("../models/index.js");

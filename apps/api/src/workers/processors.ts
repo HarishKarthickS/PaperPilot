@@ -6,7 +6,7 @@ import { bullConnection, redis } from "../config/redis.js";
 import { emitGenerationEvent } from "../socket/emitter.js";
 import { generatePaper, regenerateQuestion, regenerateSection, repairPaperForAssignment } from "../services/ai.service.js";
 import { buildAndStorePdf } from "../services/pdf.service.js";
-import { issueSourceFileAccess } from "../services/file.service.js";
+import { readSourceFileBytes } from "../services/file.service.js";
 import { indexSourceDocument } from "../services/rag/index.service.js";
 import { ApiError } from "../utils/http.js";
 import { env, ragEnabled } from "../config/env.js";
@@ -175,10 +175,7 @@ async function extractText(job: Job<{ sourceDocumentId: string }>) {
     "Document extraction started",
   );
   try {
-    const signed = await issueSourceFileAccess(source.id, source.workspaceId.toString());
-    const response = await fetch(signed.ufsUrl);
-    if (!response.ok) throw new Error("Uploaded file could not be read.");
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = await readSourceFileBytes(source);
     let text = "";
     if (source.fileType.includes("pdf")) {
       text = (await pdfParse(bytes)).text;

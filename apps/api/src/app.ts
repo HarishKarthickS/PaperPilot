@@ -21,6 +21,7 @@ export function createApp() {
   app.use(
     pinoHttp({
       logger,
+      serializers: { req: (request) => ({ id: request.id, method: request.method, url: request.url?.split("?")[0] }) },
       genReqId: (request, response) => {
         const existing = request.headers["x-request-id"];
         const requestId = Array.isArray(existing) ? existing[0] : existing;
@@ -33,15 +34,15 @@ export function createApp() {
         workspaceId: request.auth?.workspaceId,
       }),
       customSuccessMessage: (request, response) =>
-        `${request.method} ${request.originalUrl} completed with ${response.statusCode}`,
+        `${request.method} ${request.originalUrl.split("?")[0]} completed with ${response.statusCode}`,
       customErrorMessage: (request, response) =>
-        `${request.method} ${request.originalUrl} failed with ${response.statusCode}`,
+        `${request.method} ${request.originalUrl.split("?")[0]} failed with ${response.statusCode}`,
     }),
   );
   app.use(helmet());
   app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
   app.use(cookieParser());
-  app.use("/api/uploadthing", createRouteHandler({ router: uploadRouter }));
+  if (env.STORAGE_PROVIDER === "uploadthing") app.use("/api/uploadthing", createRouteHandler({ router: uploadRouter }));
   app.use(express.json({ limit: "1mb" }));
   app.use(rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: "draft-7" }));
 

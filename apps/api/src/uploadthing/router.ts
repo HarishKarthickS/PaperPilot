@@ -6,6 +6,7 @@ import { verifyAccessToken } from "../services/auth.service.js";
 import { SourceDocument } from "../models/index.js";
 import { extractionQueue } from "../queues/index.js";
 import { deletePrivateFile } from "../services/file.service.js";
+import { wakeWorker } from "../services/worker-wakeup.service.js";
 
 const f = createUploadthing();
 
@@ -48,8 +49,9 @@ export const uploadRouter: FileRouter = {
         return { sourceDocumentId: existing.id, extractionStatus: existing.extractionStatus };
       }
       if (existing) {
-        await deletePrivateFile(existing.fileKey);
-        await existing.deleteOne();
+        // A late provider callback must never replace or delete an earlier source on the same draft.
+        await deletePrivateFile(file.key);
+        throw new UploadThingError("This draft already has a document. Start a new draft to change files.");
       }
       const source = await SourceDocument.create({
         workspaceId: metadata.workspaceId,
@@ -62,6 +64,7 @@ export const uploadRouter: FileRouter = {
       });
       try {
         await extractionQueue.add("extract", { sourceDocumentId: source.id }, { jobId: source.id, attempts: 2 });
+        void wakeWorker();
       } catch {
         await SourceDocument.findOneAndUpdate({ _id: source.id, extractionStatus: "queued" }, {
           extractionStatus: "failed",

@@ -5,6 +5,8 @@ import { AssessmentRevision, Assignment, PdfExport, Workspace } from "../models/
 import { uploadPrivateFile } from "./file.service.js";
 import { ApiError } from "../utils/http.js";
 import { normalizePaperForAssignment } from "./paper-integrity.service.js";
+import { env } from "../config/env.js";
+import { deleteMongoFile, MAX_PRIVATE_FILE_BYTES, saveMongoFile } from "./mongo-storage.service.js";
 
 const fontCandidates = [
   {
@@ -169,8 +171,13 @@ function questionStack(question: any, index: number, teacherCopy: boolean) {
 function createPdfBuffer(definition: any) {
   return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
+    let size = 0;
     const document = printer.createPdfKitDocument(definition);
-    document.on("data", (chunk: Buffer) => chunks.push(chunk));
+    document.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_PRIVATE_FILE_BYTES) { document.destroy(); reject(new ApiError(413, "The generated PDF exceeds the file limit.")); return; }
+      chunks.push(chunk);
+    });
     document.on("end", () => resolve(Buffer.concat(chunks)));
     document.on("error", reject);
     document.end();
@@ -180,6 +187,7 @@ function createPdfBuffer(definition: any) {
 export async function buildAndStorePdf(exportId: string) {
   const artifact = await PdfExport.findById(exportId);
   if (!artifact) throw new ApiError(404, "PDF request not found.");
+  if (artifact.status === "completed" && artifact.fileKey && artifact.storageStatus !== "missing") return artifact;
   artifact.status = "processing";
   await artifact.save();
 
@@ -248,26 +256,36 @@ export async function buildAndStorePdf(exportId: string) {
 
     const bytes = await createPdfBuffer(document);
     const fileName = `${assignment.name.replace(/\W+/g, "-").toLowerCase()}-${artifact.variant}.pdf`;
-    const upload = await uploadPrivateFile(
-      new UTFile([bytes as any], fileName, {
-        type: "application/pdf",
-        customId: `${artifact.id}:${artifact.variant}`,
-      }),
-      {
-        acl: "private",
-        contentDisposition: "attachment",
-      },
-    );
-    if (upload.error || !upload.data) {
-      throw new ApiError(502, `PDF could not be stored: ${upload.error?.message || "Unknown storage error"}`);
+    let fileKey: string;
+    if (env.STORAGE_PROVIDER === "mongodb") {
+      fileKey = (await saveMongoFile(bytes, { workspaceId: artifact.workspaceId.toString(), fileName, fileType: "application/pdf", purpose: "pdf" })).fileKey;
+    } else {
+      const upload = await uploadPrivateFile(
+        new UTFile([bytes as any], fileName, {
+          type: "application/pdf",
+          customId: `${artifact.id}:${artifact.variant}`,
+        }),
+        {
+          acl: "private",
+          contentDisposition: "attachment",
+        },
+      );
+      if (upload.error || !upload.data) {
+        throw new ApiError(502, `PDF could not be stored: ${upload.error?.message || "Unknown storage error"}`);
+      }
+      fileKey = upload.data.key;
     }
     artifact.status = "completed";
     artifact.error = undefined;
-    artifact.fileKey = upload.data.key;
+    artifact.fileKey = fileKey;
     artifact.fileName = fileName;
     artifact.storageStatus = "available";
     artifact.storageCheckedAt = new Date();
-    await artifact.save();
+    try { await artifact.save(); }
+    catch (error) {
+      if (fileKey.startsWith("mongo:")) { try { await deleteMongoFile(fileKey, artifact.workspaceId.toString()); } catch { /* fail closed */ } }
+      throw error;
+    }
     return artifact;
   } catch (error) {
     artifact.status = "failed";

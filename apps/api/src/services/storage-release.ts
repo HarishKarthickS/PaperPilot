@@ -5,6 +5,10 @@ import { PdfExport, SourceDocument } from "../models/index.js";
 import { runPrivateStorageRelease } from "./storage-release.service.js";
 
 export async function releaseStoredFiles() {
+  if (env.STORAGE_PROVIDER === "mongodb") {
+    const { releaseMongoStoredFiles } = await import("./mongo-storage-release.js");
+    return releaseMongoStoredFiles();
+  }
   if (!env.UPLOADTHING_TOKEN) throw new Error("storage_rollout_token_missing");
   const api = new UTApi({ token: env.UPLOADTHING_TOKEN, logLevel: "Error" });
   const [sources, exports] = await Promise.all([SourceDocument.distinct("fileKey"), PdfExport.distinct("fileKey")]);
