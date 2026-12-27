@@ -47,9 +47,9 @@ export default function AssessmentPaperPage() {
   const revision = detail.data?.revision;
   const source = useQuery({
     queryKey: ["assignment-source", id],
-    queryFn: ({ signal }) => apiRequest<{ fileName: string; extractionStatus: string } | null>(`/assignments/${id}/source`, { signal }),
-    enabled: Boolean(assignment?.sourceDocumentId && !revision),
-    refetchInterval: (query) => ["queued", "processing"].includes(query.state.data?.extractionStatus ?? "") ? 4000 : false,
+    queryFn: ({ signal }) => apiRequest<{ fileName: string; extractionStatus: string; storageStatus?: string } | null>(`/assignments/${id}/source`, { signal }),
+    enabled: Boolean(assignment?.sourceDocumentId),
+    refetchInterval: (query) => query.state.data?.storageStatus !== "missing" && ["queued", "processing"].includes(query.state.data?.extractionStatus ?? "") ? 4000 : false,
   });
   const action = useMutation({
     mutationFn: (request: { path: string; body?: unknown }) =>
@@ -110,7 +110,8 @@ export default function AssessmentPaperPage() {
   const isFailed = runState.failed && !currentlyGenerating;
   const school = session.data?.workspace.name ?? "Question paper";
   const waitingForSource = Boolean(assignment?.sourceDocumentId && !revision && source.data?.extractionStatus !== "completed");
-  const sourceFailed = source.data?.extractionStatus === "failed";
+  const sourceUnavailable = source.data?.storageStatus === "missing";
+  const sourceFailed = source.data?.extractionStatus === "failed" || (sourceUnavailable && source.data?.extractionStatus !== "completed");
   const sourceMissing = source.isSuccess && !source.data;
   const canGenerate = !currentlyGenerating && !waitingForSource;
 
@@ -151,6 +152,7 @@ export default function AssessmentPaperPage() {
         </PaperSheet>
       )}
       {detail.isPending && <div className="mt-4"><PaperSkeleton label="Loading assessment…" /></div>}
+      {sourceUnavailable && <p role="status" className="mt-4 rounded-lg border border-[#f0cdbb] bg-[#fff4e8] p-4 text-sm text-[#7d3c25]">The original study material is unavailable in file storage. Saved extracted text and assessment revisions are preserved.{source.data?.extractionStatus !== "completed" && " A new upload is needed to read this material."}</p>}
       {revision && assignment ? (
         <>
           {isFailed && (

@@ -42,15 +42,44 @@ function getUtapi() {
 export async function issueSourceFileAccess(fileId: string, workspaceId: string) {
   const file = await SourceDocument.findOne({ _id: fileId, workspaceId });
   if (!file) throw new ApiError(404, "File not found.");
-  const { ufsUrl } = await getUtapi().generateSignedURL(file.fileKey, { expiresIn: FILE_ACCESS_SECONDS });
-  return { url: ufsUrl, ufsUrl };
+  return verifiedFileAccess(file, async () => {
+    await SourceDocument.updateOne({ _id: file._id, fileKey: file.fileKey }, {
+      $set: { storageStatus: "missing", storageCheckedAt: new Date() },
+    });
+  }, "The original study material is no longer available in file storage. Saved extracted text and assessment revisions are preserved.");
 }
 
 export async function issuePdfAccess(exportId: string, assignmentId: string, workspaceId: string) {
   const artifact = await PdfExport.findOne({ _id: exportId, assignmentId, workspaceId, status: "completed" });
   if (!artifact?.fileKey) throw new ApiError(404, "PDF export is not available.");
-  const { ufsUrl } = await getUtapi().generateSignedURL(artifact.fileKey, { expiresIn: FILE_ACCESS_SECONDS });
-  return { url: ufsUrl, ufsUrl };
+  return verifiedFileAccess(artifact, async () => {
+    await PdfExport.updateOne({ _id: artifact._id, fileKey: artifact.fileKey }, {
+      $set: { storageStatus: "missing", storageCheckedAt: new Date() },
+    });
+  }, "This PDF is no longer available in file storage. Prepare a new PDF from the saved assessment revision.");
+}
+
+async function verifiedFileAccess(
+  file: { fileKey: string; storageStatus?: string }, markMissing: () => Promise<void>, missingMessage: string,
+) {
+  if (file.storageStatus === "missing") throw new ApiError(410, missingMessage);
+  try {
+    // Signing a key does not prove its object exists. Check the signed object before returning a download.
+    const { ufsUrl } = await getUtapi().generateSignedURL(file.fileKey, { expiresIn: FILE_ACCESS_SECONDS });
+    const response = await fetch(ufsUrl, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(20_000) });
+    const status = response.status;
+    await response.body?.cancel();
+    if (status === 404 || status === 410) {
+      await markMissing();
+      throw new ApiError(410, missingMessage);
+    }
+    if (status !== 200 && status !== 206) throw new ApiError(503, "File storage access could not be verified. Try again shortly.");
+    return { url: ufsUrl, ufsUrl };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    // Provider failures and denied access are not evidence that the object was deleted.
+    throw new ApiError(503, "File storage access could not be verified. Try again shortly.");
+  }
 }
 
 export async function deletePrivateFile(fileKey: string) {

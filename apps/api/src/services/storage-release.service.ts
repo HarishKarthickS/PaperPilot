@@ -1,9 +1,14 @@
+export type StorageInventoryFile =
+  | { key: string; storageStatus: "available"; previousAccess: "public" | "private" }
+  | { key: string; storageStatus: "missing"; previousAccess: null };
+
 export interface StorageReleaseProvider {
   uploadedKeys(): Promise<Set<string>>;
   createPrivateProbe(): Promise<{ key: string; signedUrl: string }>;
   makePrivate(keys: string[]): Promise<void>;
   signedUrl(key: string): Promise<string>;
-  recordInventory(files: { key: string; previousAccess: "public" | "private" }[]): Promise<void>;
+  recordInventory(files: StorageInventoryFile[]): Promise<void>;
+  recordAvailability(files: StorageInventoryFile[]): Promise<void>;
   status(url: string): Promise<number>;
   removeProbe(key: string): Promise<void>;
 }
@@ -25,26 +30,28 @@ export async function runPrivateStorageRelease(fileKeys: unknown[], provider: St
   const keys = [...new Set(fileKeys.filter((key): key is string => typeof key === "string" && key.length > 0))];
   if (keys.length > 10_000) throw new Error("storage_rollout_requires_offline_batch");
   const uploaded = await provider.uploadedKeys();
-  if (keys.some((key) => !uploaded.has(key))) throw new Error("storage_rollout_referenced_objects_missing");
+  const existing = keys.filter((key) => uploaded.has(key));
+  const missing = keys.filter((key) => !uploaded.has(key));
   // Establish that private uploads and expiring access work before touching legacy objects.
   const probe = await provider.createPrivateProbe();
   try {
     await verifyPrivate(probe.key, probe.signedUrl, provider);
-    const inventory: { key: string; previousAccess: "public" | "private" }[] = [];
-    for (const key of keys) {
+    const inventory: StorageInventoryFile[] = missing.map((key) => ({ key, storageStatus: "missing", previousAccess: null }));
+    for (const key of existing) {
       const unsigned = new URL(await provider.signedUrl(key));
       unsigned.search = "";
       const status = await provider.status(unsigned.href);
       if (![200, 206].includes(status) && !denied.has(status)) throw new Error("storage_rollout_inventory_access_unknown");
-      inventory.push({ key, previousAccess: denied.has(status) ? "private" : "public" });
+      inventory.push({ key, storageStatus: "available", previousAccess: denied.has(status) ? "private" : "public" });
     }
     await provider.recordInventory(inventory);
-    for (let offset = 0; offset < keys.length; offset += 100) {
-      const batch = keys.slice(offset, offset + 100);
+    await provider.recordAvailability(inventory);
+    for (let offset = 0; offset < existing.length; offset += 100) {
+      const batch = existing.slice(offset, offset + 100);
       await provider.makePrivate(batch);
       for (const key of batch) await verifyPrivate(key, await provider.signedUrl(key), provider);
     }
-    return { referencedFiles: keys.length, verifiedPrivateFiles: keys.length, privateProbePassed: true };
+    return { referencedFiles: keys.length, missingFiles: missing.length, verifiedPrivateFiles: existing.length, privateProbePassed: true };
   } finally {
     await provider.removeProbe(probe.key);
   }

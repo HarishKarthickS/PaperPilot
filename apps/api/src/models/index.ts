@@ -105,6 +105,8 @@ const sourceDocumentSchema = new Schema(
     fileName: { type: String, required: true },
     fileType: { type: String, required: true },
     fileSize: { type: Number, required: true },
+    storageStatus: { type: String, enum: ["available", "missing"] },
+    storageCheckedAt: Date,
     extractionStatus: {
       type: String,
       enum: ["queued", "processing", "completed", "failed"],
@@ -228,6 +230,8 @@ const pdfExportSchema = new Schema(
     status: { type: String, enum: ["queued", "processing", "completed", "failed"], default: "queued" },
     fileKey: String,
     fileName: String,
+    storageStatus: { type: String, enum: ["available", "missing"] },
+    storageCheckedAt: Date,
     error: String,
   },
   { timestamps: true },

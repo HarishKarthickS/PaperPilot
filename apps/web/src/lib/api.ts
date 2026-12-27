@@ -3,6 +3,13 @@ import { deleteCookie, getCookie, setCookie } from "./cookies";
 export const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 let refreshInFlight: Promise<unknown> | undefined;
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export async function apiRequest<T>(path: string, options?: RequestInit, canRefresh = true): Promise<T> {
   const token = getCookie("veda_access");
   const response = await fetch(`${apiUrl}/api${path}`, {
@@ -29,7 +36,7 @@ export async function apiRequest<T>(path: string, options?: RequestInit, canRefr
 
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error || "Something went wrong. Please try again.");
+    throw new ApiError(body?.error || "Something went wrong. Please try again.", response.status);
   }
   if (response.status === 204) {
     if (path === "/auth/logout") {

@@ -265,6 +265,8 @@ export async function buildAndStorePdf(exportId: string) {
     artifact.error = undefined;
     artifact.fileKey = upload.data.key;
     artifact.fileName = fileName;
+    artifact.storageStatus = "available";
+    artifact.storageCheckedAt = new Date();
     await artifact.save();
     return artifact;
   } catch (error) {

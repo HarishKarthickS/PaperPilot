@@ -6,8 +6,9 @@ vi.mock("../queues/index.js", () => ({
   pdfQueue: { add: vi.fn() },
 }));
 
-import { AssessmentRevision, Assignment, GenerationRun } from "../models/index.js";
-import { getAssignment, listAssignments } from "./assignment.service.js";
+import { AssessmentRevision, Assignment, GenerationRun, SourceDocument } from "../models/index.js";
+import { generationQueue } from "../queues/index.js";
+import { getAssignment, listAssignments, startGenerationRun } from "./assignment.service.js";
 
 describe("assignment service", () => {
   beforeEach(() => {
@@ -74,5 +75,24 @@ describe("assignment service", () => {
       progress: 100,
       action: "initial",
     });
+  });
+
+  it("keeps completed extracted text usable when the original file is unavailable", async () => {
+    const actor = { userId: "user-1", workspaceId: "workspace-1", role: "TEACHER" };
+    vi.spyOn(Assignment, "findOne").mockResolvedValue({ _id: "assignment-1", sourceDocumentId: "source-1" });
+    vi.spyOn(SourceDocument, "findOne").mockResolvedValue({ storageStatus: "missing", extractionStatus: "completed", extractedText: "Saved study material" });
+    vi.spyOn(GenerationRun, "create").mockResolvedValue({ id: "run-1" } as never);
+    vi.spyOn(Assignment, "findByIdAndUpdate").mockResolvedValue({} as never);
+    await expect(startGenerationRun("assignment-1", actor)).resolves.toEqual({ id: "run-1" });
+    expect(generationQueue.add).toHaveBeenCalledWith("initial", expect.objectContaining({ runId: "run-1" }), expect.any(Object));
+  });
+
+  it("explains unavailable unextracted source material without starting generation", async () => {
+    const actor = { userId: "user-1", workspaceId: "workspace-1", role: "TEACHER" };
+    vi.spyOn(Assignment, "findOne").mockResolvedValue({ _id: "assignment-1", sourceDocumentId: "source-1" });
+    vi.spyOn(SourceDocument, "findOne").mockResolvedValue({ storageStatus: "missing", extractionStatus: "queued" });
+    const create = vi.spyOn(GenerationRun, "create");
+    await expect(startGenerationRun("assignment-1", actor)).rejects.toMatchObject({ statusCode: 410 });
+    expect(create).not.toHaveBeenCalled();
   });
 });

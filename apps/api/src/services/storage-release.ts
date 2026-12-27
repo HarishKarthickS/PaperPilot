@@ -38,6 +38,16 @@ export async function releaseStoredFiles() {
         createdAt: new Date(), scope: "PaperPilot referenced source and export objects", files,
       });
     },
+    async recordAvailability(files) {
+      // Update metadata only. Keep extracted text, revisions, file keys and export history intact.
+      for (const storageStatus of ["available", "missing"] as const) {
+        const keys = files.filter((file) => file.storageStatus === storageStatus).map((file) => file.key);
+        if (!keys.length) continue;
+        await Promise.all([SourceDocument, PdfExport].map((model) => model.updateMany(
+          { fileKey: { $in: keys } }, { $set: { storageStatus, storageCheckedAt: new Date() } },
+        )));
+      }
+    },
     async status(url) {
       const response = await fetch(url, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(20_000) });
       const status = response.status;
