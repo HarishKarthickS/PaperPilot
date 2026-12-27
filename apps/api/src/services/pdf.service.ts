@@ -254,7 +254,7 @@ export async function buildAndStorePdf(exportId: string) {
         customId: `${artifact.id}:${artifact.variant}`,
       }),
       {
-        acl: "public-read",
+        acl: "private",
         contentDisposition: "attachment",
       },
     );

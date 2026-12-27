@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createAssignmentSchema, questionTotals } from "@veda/contracts";
 import { z } from "zod";
-import { Assignment, AssessmentRevision, GenerationRun, ActivityEvent, SourceDocument } from "../models/index.js";
+import { Assignment, AssessmentRevision, GenerationRun, ActivityEvent, PdfExport, SourceDocument } from "../models/index.js";
 import { logger } from "../config/logger.js";
 import { generationQueue, pdfQueue } from "../queues/index.js";
 import { ApiError } from "../utils/http.js";
@@ -22,6 +22,15 @@ export async function createAssignment(input: unknown, actor: Actor) {
   const parsed = createAssignmentRequestSchema.parse(input);
   const { sourceDraftId, ...assignmentValues } = parsed;
   if (new Date(assignmentValues.dueDate) <= new Date()) throw new ApiError(400, "Due date must be in the future.");
+  const source = sourceDraftId ? await SourceDocument.findOne({
+    sourceDraftId,
+    workspaceId: actor.workspaceId,
+    uploadedBy: actor.userId,
+    assignmentId: { $exists: false },
+  }) : null;
+  if (sourceDraftId && !source) {
+    throw new ApiError(409, "Study material is no longer available. Return to assignment details and upload it again.");
+  }
   const totals = questionTotals(assignmentValues.questionGroups);
   const assignment = await Assignment.create({
     ...assignmentValues,
@@ -31,23 +40,14 @@ export async function createAssignment(input: unknown, actor: Actor) {
     totalMarks: totals.marks,
     createdBy: actor.userId,
     workspaceId: actor.workspaceId,
+    sourceDocumentId: source?._id,
     status: "queued",
   });
 
-  if (sourceDraftId) {
-    const source = await SourceDocument.findOne({
-      sourceDraftId,
-      workspaceId: actor.workspaceId,
-      uploadedBy: actor.userId,
-      assignmentId: { $exists: false },
-    });
-    if (source) {
-      source.assignmentId = assignment._id;
-      source.sourceDraftId = undefined;
-      await source.save();
-      assignment.sourceDocumentId = source._id;
-      await assignment.save();
-    }
+  if (source) {
+    source.assignmentId = assignment._id;
+    source.sourceDraftId = undefined;
+    await source.save();
   }
 
   await ActivityEvent.create({
@@ -72,14 +72,24 @@ export async function createAssignment(input: unknown, actor: Actor) {
 
 export async function listAssignments(
   actor: Actor,
-  query: { search?: string; status?: string; page?: string },
+  query: { search?: string; status?: string; page?: string; generated?: string },
 ) {
-  const page = Math.max(1, Number(query.page) || 1);
+  const requestedPage = Number(query.page);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 100_000 ? requestedPage : 1;
   const filter: Record<string, unknown> = { workspaceId: actor.workspaceId, archivedAt: null };
-  if (query.search) filter.name = { $regex: query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
-  if (query.status) filter.status = query.status;
+  const search = typeof query.search === "string" ? query.search.trim().slice(0, 120) : "";
+  if (search) {
+    const match = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+    filter.$or = [{ name: match }, { subject: match }, { grade: match }];
+  }
+  if (query.status === "active") {
+    filter.status = { $in: ["queued", "processing", "generating", "parsing", "finalizing"] };
+  } else if (typeof query.status === "string" && query.status) {
+    filter.status = query.status;
+  }
+  if (query.generated === "true") filter.currentRevisionId = { $ne: null };
   const [items, count] = await Promise.all([
-    Assignment.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * 12).limit(12).lean(),
+    Assignment.find(filter).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * 12).limit(12).lean(),
     Assignment.countDocuments(filter),
   ]);
   return { items, page, total: count, pages: Math.ceil(count / 12) };
@@ -145,7 +155,15 @@ export async function startGenerationRun(
   action = "initial",
   target?: { questionId?: string; sectionId?: string },
 ) {
-  await ownedAssignment(assignmentId, actor);
+  const assignment = await ownedAssignment(assignmentId, actor);
+  if (assignment.sourceDocumentId) {
+    const source = await SourceDocument.findOne({ _id: assignment.sourceDocumentId, workspaceId: actor.workspaceId });
+    if (source?.extractionStatus !== "completed") {
+      throw new ApiError(409, source?.extractionStatus === "failed"
+        ? "The study material could not be read. Create an assignment with a readable text document."
+        : "Study material is still being analyzed. Try again when it is ready.");
+    }
+  }
   const idempotencyKey = `${actor.userId}:${assignmentId}:${action}:${target?.questionId || target?.sectionId || "all"}:${randomUUID()}`;
   const run = await GenerationRun.create({
     workspaceId: actor.workspaceId,
@@ -157,11 +175,21 @@ export async function startGenerationRun(
     idempotencyKey,
   });
   await Assignment.findByIdAndUpdate(assignmentId, { status: "queued" });
-  await generationQueue.add(
-    action,
-    { runId: run.id, assignmentId, actor, target },
-    { jobId: run.id, attempts: 3, backoff: { type: "exponential", delay: 1500 } },
-  );
+  try {
+    await generationQueue.add(
+      action,
+      { runId: run.id, assignmentId, actor, target },
+      { jobId: run.id, attempts: 3, backoff: { type: "exponential", delay: 1500 } },
+    );
+  } catch (error) {
+    const message = "Generation could not be started. Try again shortly.";
+    await Promise.all([
+      GenerationRun.findOneAndUpdate({ _id: run.id, status: "queued" }, { status: "failed", message, error: message }),
+      Assignment.findOneAndUpdate({ _id: assignmentId, status: "queued" }, { status: "failed" }),
+    ]);
+    logger.error({ error, assignmentId, runId: run.id }, "Generation queue request failed");
+    throw new ApiError(503, message);
+  }
   logger.info(
     {
       workspaceId: actor.workspaceId,
@@ -185,17 +213,26 @@ export async function requestPdfExport(
 ) {
   const assignment = await ownedAssignment(assignmentId, actor);
   if (!assignment.currentRevisionId) throw new ApiError(409, "Generate this assessment before exporting it.");
-  const exportJob = await import("../models/index.js").then(({ PdfExport }) =>
-    PdfExport.create({
-      workspaceId: actor.workspaceId,
-      assignmentId,
-      revisionId: assignment.currentRevisionId,
-      requestedBy: actor.userId,
-      variant,
-      template,
-    }),
-  );
-  await pdfQueue.add("export", { exportId: exportJob.id }, { attempts: 2, backoff: { type: "exponential", delay: 1000 } });
+  const exportJob = await PdfExport.create({
+    workspaceId: actor.workspaceId,
+    assignmentId,
+    revisionId: assignment.currentRevisionId,
+    requestedBy: actor.userId,
+    variant,
+    template,
+  });
+  try {
+    await pdfQueue.add("export", { exportId: exportJob.id }, {
+      jobId: exportJob.id,
+      attempts: 2,
+      backoff: { type: "exponential", delay: 1000 },
+    });
+  } catch (error) {
+    const message = "PDF preparation could not be started. Try again shortly.";
+    await PdfExport.findOneAndUpdate({ _id: exportJob.id, status: "queued" }, { status: "failed", error: message });
+    logger.error({ error, assignmentId, exportId: exportJob.id }, "PDF queue request failed");
+    throw new ApiError(503, message);
+  }
   logger.info(
     {
       workspaceId: actor.workspaceId,

@@ -2,16 +2,18 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { GenerationSocketPayload } from "@veda/contracts";
-import { AlertTriangle, Download, Files, RefreshCw, Share2, SlidersHorizontal } from "lucide-react";
-import { useParams } from "next/navigation";
+import { AlertTriangle, ArrowLeft, Files, RefreshCw, Share2, SlidersHorizontal, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { io } from "socket.io-client";
 import { Badge, Button } from "@veda/ui";
 import { GenerationBanner } from "@/components/generation-banner";
+import { PaperExports } from "@/components/paper-exports";
 import { PaperSheet, PaperSkeleton } from "@/components/paper-sheet";
 import { PaperView, type Section } from "@/components/paper-view";
 import { apiRequest, apiUrl, type Session } from "@/lib/api";
-import { generationDisplayState, type LatestRun } from "@/lib/generation-state";
+import { generationDisplayState, isActiveGeneration, type LatestRun } from "@/lib/generation-state";
 
 type AssignmentDetail = {
   assignment: {
@@ -22,6 +24,7 @@ type AssignmentDetail = {
     timeLimit: number;
     totalMarks: number;
     status: string;
+    sourceDocumentId?: string;
   };
   revision: null | { _id: string; version: number; sections: Section[] };
   latestRun: LatestRun | null;
@@ -29,57 +32,60 @@ type AssignmentDetail = {
 
 export default function AssessmentPaperPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [showAnswers, setShowAnswers] = useState(false);
   const [liveRun, setLiveRun] = useState<LatestRun | null>(null);
+  const [shareFeedback, setShareFeedback] = useState("");
   const detail = useQuery({
     queryKey: ["assignment", id],
-    queryFn: () => apiRequest<AssignmentDetail>(`/assignments/${id}`),
-    staleTime: 5 * 60 * 1000,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    refetchInterval: (query) => {
-      const assignment = query.state.data?.assignment;
-      if (!assignment) return 10_000;
-      if (
-        query.state.data?.latestRun &&
-        ["queued", "processing", "generating", "parsing", "finalizing"].includes(query.state.data.latestRun.status)
-      ) {
-        return 4_000;
-      }
-      if (query.state.data?.revision) return false;
-      return ["queued", "processing", "generating", "parsing", "finalizing"].includes(assignment.status) ? 4_000 : false;
-    },
+    queryFn: ({ signal }) => apiRequest<AssignmentDetail>(`/assignments/${id}`, { signal }),
+    refetchInterval: (query) => isActiveGeneration(query.state.data?.latestRun?.status) ? 4000 : false,
   });
-  const session = useQuery({
-    queryKey: ["session"],
-    queryFn: () => apiRequest<Session>("/session"),
-    staleTime: 10 * 60 * 1000,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
+  const session = useQuery({ queryKey: ["session"], queryFn: () => apiRequest<Session>("/session") });
+  const assignment = detail.data?.assignment;
+  const revision = detail.data?.revision;
+  const source = useQuery({
+    queryKey: ["assignment-source", id],
+    queryFn: ({ signal }) => apiRequest<{ fileName: string; extractionStatus: string } | null>(`/assignments/${id}/source`, { signal }),
+    enabled: Boolean(assignment?.sourceDocumentId && !revision),
+    refetchInterval: (query) => ["queued", "processing"].includes(query.state.data?.extractionStatus ?? "") ? 4000 : false,
   });
-
   const action = useMutation({
-    mutationFn: (request: { path: string; body?: unknown; generates?: boolean }) =>
+    mutationFn: (request: { path: string; body?: unknown }) =>
       apiRequest(request.path, { method: "POST", body: request.body ? JSON.stringify(request.body) : undefined }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["assignment", id] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["assignment", id] }),
+        queryClient.invalidateQueries({ queryKey: ["assignments"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+      ]);
+    },
+    onError: () => void queryClient.invalidateQueries({ queryKey: ["assignment", id] }),
+  });
+  const duplicate = useMutation({
+    mutationFn: () => apiRequest<{ _id: string }>(`/assignments/${id}/duplicate`, { method: "POST" }),
+    onSuccess: (copy) => {
+      void queryClient.invalidateQueries({ queryKey: ["assignments"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      router.push(`/assignments/${copy._id}`);
     },
   });
 
   useEffect(() => {
-    setLiveRun(detail.data?.latestRun || null);
+    setLiveRun(detail.data?.latestRun ?? null);
   }, [detail.data?.latestRun]);
 
   useEffect(() => {
     if (!id) return;
     const socket = io(apiUrl, { withCredentials: true, transports: ["websocket", "polling"] });
     const applyEvent = (payload: GenerationSocketPayload) => {
+      if (payload.assignmentId !== id) return;
       setLiveRun(payload);
       if (payload.status === "completed" || payload.status === "failed") {
         void queryClient.invalidateQueries({ queryKey: ["assignment", id] });
+        void queryClient.invalidateQueries({ queryKey: ["assignments"] });
+        void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       }
     };
     socket.on("connect", () => socket.emit("watch_assignment", id));
@@ -94,116 +100,117 @@ export default function AssessmentPaperPage() {
     };
   }, [id, queryClient]);
 
-  async function downloadPdf(variant: "student" | "teacher") {
-    const artifact = await apiRequest<{ _id: string }>(`/assignments/${id}/exports`, {
-      method: "POST",
-      body: JSON.stringify({ variant, template: "modern" }),
-    });
-    for (let attempt = 0; attempt < 18; attempt += 1) {
-      const exports = await apiRequest<Array<{ _id: string; status: string }>>(`/assignments/${id}/exports`);
-      if (exports.find((item) => item._id === artifact._id)?.status === "completed") {
-        const signed = await apiRequest<{ ufsUrl: string }>(`/assignments/${id}/exports/${artifact._id}/access`);
-        const newWindow = window.open(signed.ufsUrl, "_blank", "noopener,noreferrer");
-        if (!newWindow) {
-          alert("Pop-up blocked. Please allow pop-ups and redirects for this site to download the PDF.");
-        }
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  }
-
-  const generated = Boolean(detail.data?.revision);
-  const assignment = detail.data?.assignment;
+  const latestRun = liveRun ?? detail.data?.latestRun;
   const runState = generationDisplayState({
-    assignmentStatus: assignment?.status,
-    generated,
-    latestRun: liveRun || detail.data?.latestRun,
+    assignmentStatus: assignment?.status === "queued" && !latestRun ? undefined : assignment?.status,
+    generated: Boolean(revision),
+    latestRun,
   });
   const currentlyGenerating = action.isPending || runState.active;
   const isFailed = runState.failed && !currentlyGenerating;
-  const school = session.data?.workspace.name || "Delhi Public School, Sector-4, Bokaro";
-  const user = session.data?.user;
+  const school = session.data?.workspace.name ?? "Question paper";
+  const waitingForSource = Boolean(assignment?.sourceDocumentId && !revision && source.data?.extractionStatus !== "completed");
+  const sourceFailed = source.data?.extractionStatus === "failed";
+  const sourceMissing = source.isSuccess && !source.data;
+  const canGenerate = !currentlyGenerating && !waitingForSource;
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setShareFeedback("Link copied. Workspace access is required to open it.");
+    } catch {
+      setShareFeedback("Couldn’t copy the link. You can copy the address from your browser.");
+    }
+  }
 
   return (
     <section className="mx-auto max-w-[1240px] py-3 md:py-5">
-      <GenerationBanner
-        message={runState.message}
-        progress={runState.progress}
-        complete={runState.complete}
-        failed={isFailed}
-        userName={user?.name}
-        subject={assignment?.subject}
-        grade={assignment?.grade}
-        onDownload={() => downloadPdf("student")}
-      />
-      {generated && detail.data ? (
+      <Link className="mb-4 inline-flex items-center gap-2 rounded text-sm font-semibold text-[#345340] hover:underline" href="/assignments">
+        <ArrowLeft aria-hidden="true" size={17} /> Assignments
+      </Link>
+      {assignment && (
+        <header className="workspace-heading paper-toolbar flex flex-wrap items-end justify-between gap-4 p-5 sm:p-7">
+          <div className="min-w-0">
+            <h1 className="workspace-display break-words">{assignment.name}</h1>
+            <p className="mt-2 text-sm text-[#dbe5df]">{assignment.subject} · {assignment.grade} · {assignment.timeLimit} min · {assignment.totalMarks} marks</p>
+          </div>
+          {revision && <Badge className="bg-[#e7efe5] text-[#24462f]">Revision {revision.version}</Badge>}
+        </header>
+      )}
+      {runState.active && (
+        <div className="mt-4">
+          <GenerationBanner message={runState.message} progress={runState.progress} complete={false} />
+        </div>
+      )}
+      {(action.isError || duplicate.isError) && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-4 text-sm text-red-800">{action.error?.message || duplicate.error?.message}</p>}
+      {detail.isError && (
+        <PaperSheet className="mt-4 p-5 sm:p-8">
+          <h2 className="font-serif text-xl font-semibold">Couldn’t load the assessment</h2>
+          <p role="alert" className="mt-2 text-sm text-[#4d6054]">{detail.error.message}</p>
+          <Button className="mt-4" variant="secondary" onClick={() => void detail.refetch()}><RefreshCw aria-hidden="true" size={16} /> Try again</Button>
+        </PaperSheet>
+      )}
+      {detail.isPending && <div className="mt-4"><PaperSkeleton label="Loading assessment…" /></div>}
+      {revision && assignment ? (
         <>
           {isFailed && (
-            <div className="mt-3 rounded-[12px] border border-[#ffd5c8] bg-[#fff7f4] p-4 text-sm text-[#88321e]">
-              The latest generation request failed, but your previous paper is still available. {runState.userError}
-            </div>
+            <p role="status" className="mt-4 rounded-lg border border-[#f0cdbb] bg-[#fff4e8] p-4 text-sm text-[#7d3c25]">
+              The latest generation failed. Revision {revision.version} is still available. {runState.userError}
+            </p>
           )}
-          <div className="paper-toolbar paper-sheet mt-4 flex flex-wrap items-center gap-2 p-3 md:mt-5">
-            <Button disabled={currentlyGenerating} onClick={() => downloadPdf("student")}><Download size={16} /> Student PDF</Button>
-            <Button disabled={currentlyGenerating} variant="secondary" onClick={() => downloadPdf("teacher")}><Download size={16} /> Answer Key PDF</Button>
-            <Button variant="secondary" onClick={() => setShowAnswers((current) => !current)}>
+          <div className="paper-toolbar mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-[#d9dfd6] bg-white p-3">
+            <Button variant="secondary" aria-pressed={showAnswers} onClick={() => setShowAnswers((current) => !current)}>
               {showAnswers ? "Hide" : "Show"} answer key
             </Button>
-            <Button disabled={currentlyGenerating} variant="ghost" onClick={() => action.mutate({ path: `/assignments/${id}/rebalance`, generates: true })}>
-              <SlidersHorizontal size={16} /> {currentlyGenerating ? "Generating" : "Rebalance"}
+            <Button disabled={currentlyGenerating} variant="ghost" onClick={() => action.mutate({ path: `/assignments/${id}/rebalance` })}>
+              <SlidersHorizontal aria-hidden="true" size={16} /> Rebalance
             </Button>
-            <Button variant="ghost" onClick={() => navigator.clipboard.writeText(window.location.href)}><Share2 size={16} /> Share</Button>
-            <Button disabled={currentlyGenerating} variant="ghost" onClick={() => action.mutate({ path: `/assignments/${id}/duplicate` })}><Files size={16} /> Duplicate</Button>
-            <Badge className="ml-auto">Revision {detail.data.revision!.version}</Badge>
+            <Button variant="ghost" onClick={() => void copyLink()}><Share2 aria-hidden="true" size={16} /> Copy workspace link</Button>
+            <Button disabled={currentlyGenerating || duplicate.isPending} variant="ghost" onClick={() => duplicate.mutate()}>
+              <Files aria-hidden="true" size={16} /> {duplicate.isPending ? "Duplicating…" : "Duplicate setup"}
+            </Button>
+            {shareFeedback && <p role="status" className="basis-full px-2 text-sm text-[#4d6054]">{shareFeedback}</p>}
           </div>
+          <PaperExports assignmentId={id} revisionId={revision._id} />
           <PaperView
-            assignment={{ ...detail.data.assignment, school }}
-            sections={detail.data.revision!.sections}
+            assignment={{ ...assignment, school }}
+            sections={revision.sections}
             showAnswers={showAnswers}
             disabled={currentlyGenerating}
-            onRegenerateQuestion={(questionId) => {
-              if (!currentlyGenerating) action.mutate({ path: `/assignments/${id}/regenerate-question/${questionId}`, generates: true });
-            }}
-            onRegenerateSection={(sectionId) => {
-              if (!currentlyGenerating) action.mutate({ path: `/assignments/${id}/regenerate-section/${sectionId}`, generates: true });
-            }}
-            onSaveSections={(sections) =>
-              action.mutate({ path: `/assignments/${id}/manual-revision`, body: { sections } }, {
-                onSuccess: () => queryClient.invalidateQueries({ queryKey: ["assignment", id] }),
-              })
-            }
+            onRegenerateQuestion={(questionId) => action.mutate({ path: `/assignments/${id}/regenerate-question/${questionId}` })}
+            onRegenerateSection={(sectionId) => action.mutate({ path: `/assignments/${id}/regenerate-section/${sectionId}` })}
+            onSaveSections={(sections) => action.mutate({ path: `/assignments/${id}/manual-revision`, body: { sections } })}
           />
         </>
-      ) : isFailed && detail.data ? (
-        <PaperSheet className="mt-4 p-8 md:p-10">
-          <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="rounded-full bg-[#fff1eb] p-3 text-[#f77755]">
-                <AlertTriangle size={20} />
-              </div>
-              <div>
-                <p className="text-lg font-semibold text-[#202020]">Generation failed before the paper was created.</p>
-                <p className="mt-1 text-sm text-[#6c6c6c]">
-                  The assignment details are saved, so you can retry generation without re-entering everything.
-                  {runState.userError ? ` ${runState.userError}` : ""}
-                </p>
-              </div>
+      ) : assignment && !runState.active && (
+        <PaperSheet className="mt-4 p-5 sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="max-w-xl">
+              <h2 className="flex items-center gap-2 font-serif text-xl font-semibold">
+                {isFailed || sourceFailed || sourceMissing ? <AlertTriangle aria-hidden="true" size={20} className="text-[#a45e37]" /> : null}
+                {sourceFailed || sourceMissing ? "Study material couldn’t be read" : isFailed ? "Generation failed" : waitingForSource ? "Checking study material" : "Ready to generate"}
+              </h2>
+              <p role="status" className="mt-2 text-sm leading-6 text-[#4d6054]">
+                {sourceFailed || sourceMissing
+                  ? "Start a new assignment with a text-based PDF, DOCX or TXT file."
+                  : source.isError
+                    ? source.error.message
+                    : waitingForSource
+                      ? "Your assignment is saved. Generate the paper once study material has been analyzed."
+                      : runState.userError || "Your assignment settings are saved. Generate the first revision when you’re ready."}
+              </p>
             </div>
-            <Button disabled={currentlyGenerating} onClick={() => action.mutate({ path: `/assignments/${id}/generate`, generates: true })}>
-              <RefreshCw size={16} /> Try again
-            </Button>
+            {sourceFailed || sourceMissing ? (
+              <Button asChild variant="secondary"><Link href="/assignments/new">Create assignment</Link></Button>
+            ) : source.isError ? (
+              <Button variant="secondary" onClick={() => void source.refetch()}>Retry material check</Button>
+            ) : (
+              <Button disabled={!canGenerate} onClick={() => action.mutate({ path: `/assignments/${id}/generate` })}>
+                <Sparkles aria-hidden="true" size={16} /> {action.isPending ? "Starting…" : isFailed ? "Retry generation" : "Generate paper"}
+              </Button>
+            )}
           </div>
         </PaperSheet>
-      ) : detail.isError ? (
-        <PaperSheet className="mt-5 p-10 text-center">
-          <p className="font-semibold">Assessment could not be loaded.</p>
-          <Button className="mt-5" onClick={() => detail.refetch()}><RefreshCw size={16} /> Try again</Button>
-        </PaperSheet>
-      ) : (
-        <div className="mt-4">
-          <PaperSkeleton label={runState.message || "Preparing question paper…"} />
-        </div>
       )}
     </section>
   );

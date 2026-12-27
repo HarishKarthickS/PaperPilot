@@ -12,7 +12,7 @@ PaperPilot helps teachers create question papers and answer keys from study mate
 - BullMQ workers for document extraction, OpenRouter assessment generation, and PDF export.
 - Socket.IO progress updates and immutable paper revisions for regeneration and manual changes.
 - Student-paper and teacher-answer-key PDF exports in a protected access flow.
-- Dashboard, history, empty/loading states, responsive paper view, and workspace member management.
+- Workspace overview, searchable and paginated assignments, a generated-paper library, and teacher invite links.
 
 ## Architecture
 
@@ -32,7 +32,7 @@ flowchart LR
 
 The API creates durable assignment and run records before queueing work. Workers never expose an LLM response directly: generated JSON is schema-constrained at OpenRouter, parsed with shared Zod contracts, checked against required marks and question counts, then written as an immutable revision.
 
-Files use UploadThing private ACL. The database stores file keys; browser access goes through authenticated PaperPilot endpoints that create short-lived signed URLs after workspace authorization. This matters for uploaded learning material and teacher answer keys.
+New study materials and PDFs use UploadThing's private ACL. The database stores file keys, and workspace-authorized PaperPilot endpoints issue signed URLs that expire after five minutes. Review the deployment requirements before serving previously uploaded files.
 
 ## Repository
 
@@ -84,10 +84,11 @@ Prerequisites: Node.js 20+ and Docker Desktop for MongoDB/Redis, or reachable Mo
 
 1. An administrator signs up and creates a school workspace.
 2. The administrator shares an expiring teacher invite link.
-3. A teacher builds an assessment and optionally attaches a PDF, TXT, or DOCX source.
+3. A teacher builds an assessment and optionally attaches a text-based PDF or DOCX up to 10 MB, or a TXT file up to 2 MB.
 4. UploadThing stores the file privately; a worker extracts readable context.
 5. OpenRouter generates strict structured sections and questions; live events update the UI.
-6. The teacher edits or regenerates content as new revisions and downloads a protected student paper or answer-key PDF.
+6. The teacher edits or regenerates content as new revisions, then prepares and opens the student paper or teacher answer key from the current revision.
+7. The teacher searches by title, subject, or class, filters assignments by status, and confirms any archive from the assignment list. The library includes papers with a generated revision.
 
 ## Study Chat
 
@@ -140,10 +141,13 @@ When Study Chat is not enabled on the server, the UI shows a setup empty state; 
 ```bash
 npm run test
 npm run typecheck
+npm run lint
 npm run build
+npx playwright install chromium
+npm run test:e2e -w @veda/web
 ```
 
-The repository includes contract validation, API/service, generation-integrity, RAG, UI component, and browser-smoke tests. Provider-backed behavior requires its configured services. Run the commands above for current results; a GitHub Actions workflow is not currently included.
+The repository includes contract validation, API/service, generation-integrity, RAG, UI component, and desktop/mobile browser-smoke tests. Browser smoke tests use fixture API responses. Validate real provider behavior in a configured staging environment.
 
 ## Deployment
 
@@ -151,6 +155,8 @@ The repository includes contract validation, API/service, generation-integrity, 
 - Deploy the `apps/api` Dockerfile twice on Railway: once with the default API command, once with `node apps/api/dist/worker.js`.
 - Connect both Railway services to MongoDB Atlas and managed Redis using identical application secrets.
 - Set `WEB_ORIGIN` to the Vercel origin and configure UploadThing callback/API origins for the deployed Express host.
+- Enable private ACL overrides in the UploadThing app. For existing deployments, use the provider console or approved operations tooling to audit older source and export objects and convert any remaining public objects to private. Deploy signed-link support with the ACL change and verify that old unsigned URLs are denied. [UploadThing access controls](https://docs.uploadthing.com/concepts/regions-acl)
+- In staging, confirm an upload reaches the extraction worker, a generated paper can be edited and exported in both PDF variants, another workspace cannot obtain the link, and the signed access expires. Verify the optional Study Chat path with pgvector if you enable it.
 
 ## Tradeoffs
 

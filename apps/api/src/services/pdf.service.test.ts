@@ -106,6 +106,7 @@ describe("pdf service", () => {
     expect(artifact.status).toBe("completed");
     expect(artifact.fileName).toBe("numbers-quiz-student.pdf");
     expect(uploadPrivateFile).toHaveBeenCalledOnce();
+    expect(uploadPrivateFile).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ acl: "private" }));
     expect(JSON.stringify(mockState.lastDefinition)).toContain("Section A - Multiple Choice Questions");
     expect(JSON.stringify(mockState.lastDefinition)).toContain("Name: ______________________________");
     expect(JSON.stringify(mockState.lastDefinition)).toContain("d^2x/dt^2 = -omega^2x in a mass-spring system");

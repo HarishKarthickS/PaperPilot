@@ -7,11 +7,36 @@ vi.mock("../queues/index.js", () => ({
 }));
 
 import { AssessmentRevision, Assignment, GenerationRun } from "../models/index.js";
-import { getAssignment } from "./assignment.service.js";
+import { getAssignment, listAssignments } from "./assignment.service.js";
 
 describe("assignment service", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("looks up generated papers by title, subject, or grade and returns the requested page", async () => {
+    const actor = { userId: "user-1", workspaceId: "workspace-1", role: "TEACHER" };
+    const page = {
+      sort: vi.fn().mockReturnThis(),
+      skip: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{ _id: "assignment-13" }]),
+    };
+    const find = vi.spyOn(Assignment, "find").mockReturnValue(page as never);
+    vi.spyOn(Assignment, "countDocuments").mockResolvedValue(13);
+
+    await expect(listAssignments(actor, { search: "Grade 8 (A)", page: "2", generated: "true" }))
+      .resolves.toEqual({ items: [{ _id: "assignment-13" }], page: 2, total: 13, pages: 2 });
+
+    const match = { $regex: "Grade 8 \\(A\\)", $options: "i" };
+    expect(find).toHaveBeenCalledWith({
+      workspaceId: "workspace-1",
+      archivedAt: null,
+      currentRevisionId: { $ne: null },
+      $or: [{ name: match }, { subject: match }, { grade: match }],
+    });
+    expect(page.skip).toHaveBeenCalledWith(12);
+    expect(page.limit).toHaveBeenCalledWith(12);
   });
 
   it("includes the latest generation run summary with assignment details", async () => {

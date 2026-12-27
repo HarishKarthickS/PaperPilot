@@ -1,18 +1,15 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Bell,
-  Book,
+  BookOpen,
   ChevronDown,
-  Contact,
   FileText,
   LayoutGrid,
   Menu,
   MessageCircle,
-  PieChart,
-  Plus,
   Settings,
   Sparkles,
   Users,
@@ -22,17 +19,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { Button, cn } from "@veda/ui";
 import { apiRequest, type Session } from "@/lib/api";
-import { fallbackAvatar } from "@/lib/avatar";
+import { useAssignmentDraft } from "@/store/assignment-draft";
 import { Logo } from "./logo";
+import { WorkspaceAvatar } from "./workspace-avatar";
 import type { LucideIcon } from "lucide-react";
-
-type Assignment = {
-  _id: string;
-  name: string;
-  dueDate: string;
-  createdAt: string;
-  status: string;
-};
 
 type ActivityEvent = {
   _id: string;
@@ -46,7 +36,6 @@ type NavigationItem = {
   label: string;
   href: string;
   icon: LucideIcon;
-  showBadge?: boolean;
 };
 
 function formatAction(action: string) {
@@ -60,7 +49,7 @@ function formatAction(action: string) {
     MEMBER_INVITED: "invited a new member to the workspace",
     MEMBER_JOINED: "joined the workspace",
   };
-  return map[action] || action.replace(/_/g, " ").toLowerCase();
+  return map[action.replaceAll(".", "_").toUpperCase()] || action.replace(/[._]/g, " ").toLowerCase();
 }
 
 function formatRelativeTime(dateString: string) {
@@ -74,24 +63,25 @@ function formatRelativeTime(dateString: string) {
 }
 
 const sidebarNavigation: NavigationItem[] = [
-  { label: "Home", href: "/dashboard", icon: LayoutGrid },
-  { label: "My Groups", href: "/workspace/members", icon: Contact },
+  { label: "Overview", href: "/dashboard", icon: LayoutGrid },
   { label: "Assignments", href: "/assignments", icon: FileText },
-  { label: "AI Teacher's Toolkit", href: "/assignments/new", icon: Book },
+  { label: "Paper Library", href: "/library", icon: BookOpen },
   { label: "Study Chat", href: "/study-chat", icon: MessageCircle },
-  { label: "My Library", href: "/library", icon: PieChart },
+  { label: "Members", href: "/workspace/members", icon: Users },
 ];
 
 const mobileNavigation = [
-  { label: "Home", href: "/dashboard", icon: LayoutGrid },
+  { label: "Overview", href: "/dashboard", icon: LayoutGrid },
   { label: "Assignments", href: "/assignments", icon: FileText },
+  { label: "Library", href: "/library", icon: BookOpen },
   { label: "Study Chat", href: "/study-chat", icon: MessageCircle },
-  { label: "AI Toolkit", href: "/assignments/new", icon: Sparkles },
+  { label: "Create", href: "/assignments/new", icon: Sparkles },
 ];
 
-export function AppShell({ children, title = "Assignment" }: { children: ReactNode; title?: string }) {
+export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const contentFirstNavigation = path === "/assignments/new" || /^\/assignments\/[^/]+$/.test(path);
@@ -101,64 +91,64 @@ export function AppShell({ children, title = "Assignment" }: { children: ReactNo
     queryFn: () => apiRequest<ActivityEvent[]>("/activities"),
     enabled: notificationsOpen,
   });
-  const assignmentList = useQuery({
-    queryKey: ["assignments", ""],
-    queryFn: () => apiRequest<{ items: Assignment[] }>("/assignments?search="),
-    staleTime: 60_000,
+  const logout = useMutation({
+    mutationFn: () => apiRequest("/auth/logout", { method: "POST" }),
+    onSuccess: () => {
+      useAssignmentDraft.getState().clearDraft();
+      queryClient.clear();
+      router.replace("/auth/login");
+      router.refresh();
+    },
   });
   const workspace = session.data?.workspace;
   const user = session.data?.user;
-  const assignmentCount = assignmentList.data?.items?.length ?? 0;
-
-  const isAssignmentsPage = path === "/assignments";
-  const isAssignmentDetail = /^\/assignments\/[^/]+$/.test(path);
-  const showMobileSubHeader = isAssignmentsPage || isAssignmentDetail;
-  const mobileSubTitle = isAssignmentsPage ? "Assignments" : isAssignmentDetail ? "Assignment" : "";
+  const sectionName = sidebarNavigation.find(({ href }) => path === href)?.label
+    ?? (path === "/settings" ? "Settings" : path === "/assignments/new" ? "Create assignment" : "Assignment");
 
   return (
-    <div className="min-h-screen bg-[#ececec] text-[#282828] md:flex">
-      <aside className="app-navigation fixed bottom-3 left-3 top-3 z-20 hidden w-[272px] flex-col overflow-hidden rounded-[24px] bg-white px-6 py-7 shadow-sidebar md:flex">
+    <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)] md:flex" onKeyDown={(event) => {
+      if (event.key === "Escape") {
+        setNotificationsOpen(false);
+        setProfileOpen(false);
+      }
+    }}>
+      <a className="sr-only z-50 rounded-lg bg-white p-3 focus:not-sr-only focus:fixed focus:left-4 focus:top-4" href="#main-content">Skip to main content</a>
+      <aside className="app-navigation fixed bottom-3 left-3 top-3 z-20 hidden w-[220px] flex-col overflow-auto rounded-2xl border border-[#d9dfd6] bg-[#fbfcfa] px-4 py-6 md:flex lg:w-[248px] lg:px-5">
         <Logo className="ml-1" />
-        <Button asChild variant="accent" className="mt-14 w-full h-12">
+        <Button asChild className="mt-8 h-12 w-full bg-[#264438] hover:bg-[#1d392e]">
           <Link href="/assignments/new"><Sparkles size={17} /> Create Assignment</Link>
         </Button>
-        <nav className="mt-14 space-y-3">
-          {sidebarNavigation.map(({ href, icon: Icon, label, showBadge }) => {
+        <nav aria-label="Workspace navigation" className="mt-8 space-y-1">
+          {sidebarNavigation.map(({ href, icon: Icon, label }) => {
             const active = path === href || (href === "/assignments" && path.startsWith("/assignments/") && path !== "/assignments/new");
             return (
               <Link
                 key={href}
                 href={href}
+                aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex h-11 items-center gap-3 rounded-[7px] px-4 text-sm text-[#777] transition hover:bg-[#f1f1f1]",
-                  active && "bg-[#eeeeee] font-semibold text-[#333]",
+                  "flex h-11 items-center gap-3 rounded-lg px-3 text-sm text-[#4d6054] transition hover:bg-[#edf2eb]",
+                  active && "bg-[#e0ecdf] font-semibold text-[#24462f]",
                 )}
               >
                 <Icon size={19} /> {label}
-                {showBadge && assignmentCount > 0 && (
-                  <span className="ml-auto inline-flex size-6 items-center justify-center rounded-full bg-[#f77755] text-[10px] font-bold text-white">
-                    {assignmentCount}
-                  </span>
-                )}
               </Link>
             );
           })}
         </nav>
-        <Link href="/settings" className="mt-auto flex items-center gap-3 px-4 py-4 text-sm text-[#777]">
+        <Link href="/settings" aria-current={path === "/settings" ? "page" : undefined} className="mt-auto flex items-center gap-3 px-4 py-4 text-sm text-[#4d6054]">
           <Settings size={18} /> Settings
         </Link>
-        <div className="flex items-center gap-3 rounded-[16px] bg-[#f7f5f5] p-3 border border-transparent">
-          <div className="flex size-11 items-center justify-center rounded-full bg-[#ffe0d6] font-bold overflow-hidden">
-            <img src={user?.avatar || fallbackAvatar(user?.name, session.data?.role)} alt="avatar" className="size-full object-cover" />
-          </div>
+        <div className="flex items-center gap-3 rounded-xl bg-[#e8efe6] p-3">
+          <WorkspaceAvatar name={workspace?.name} size={44} />
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">{workspace?.name || "Delhi Public School"}</p>
-            <p className="truncate text-xs text-[#777]">{workspace?.city || "Bokaro Steel City"}</p>
+            <p className="truncate text-sm font-semibold">{workspace?.name || "Workspace"}</p>
+            {workspace?.city && <p className="truncate text-xs text-[#53655a]">{workspace.city}</p>}
           </div>
         </div>
       </aside>
 
-      <div className={cn("flex min-h-screen min-w-0 flex-1 flex-col md:ml-[288px] md:pb-0", contentFirstNavigation ? "pb-0" : "pb-[92px]")}>
+      <div className={cn("flex min-h-screen min-w-0 flex-1 flex-col md:ml-[232px] md:pb-0 lg:ml-[260px]", contentFirstNavigation ? "pb-0" : "pb-[92px]")}>
         <header className="app-navigation m-3 flex h-[62px] shrink-0 items-center justify-between rounded-[16px] bg-white px-4 md:mr-4 md:ml-4 md:mt-4 md:px-7">
           <div className="flex items-center gap-3">
             <div className="md:hidden"><Logo compact /></div>
@@ -167,14 +157,18 @@ export function AppShell({ children, title = "Assignment" }: { children: ReactNo
                 <ArrowLeft size={20} />
               </button>
               <LayoutGrid size={18} className="text-[#969696]" />
-              <span className="text-sm text-[#969696]">{title}</span>
+              <span className="text-sm text-[#53655a]">{sectionName}</span>
             </div>
           </div>
           <div className="flex items-center gap-3">
             <div className="relative">
               <button 
-                onClick={() => setNotificationsOpen(!notificationsOpen)}
+                onClick={() => {
+                  setNotificationsOpen(!notificationsOpen);
+                  setProfileOpen(false);
+                }}
                 aria-label="Notifications" 
+                aria-expanded={notificationsOpen}
                 className="relative flex size-10 items-center justify-center rounded-full bg-[#fafafa] transition hover:bg-[#f0f0f0]"
               >
                 <Bell size={21} />
@@ -185,16 +179,16 @@ export function AppShell({ children, title = "Assignment" }: { children: ReactNo
                   <h3 className="mb-2 px-2 text-sm font-semibold">Notifications</h3>
                   {activitiesList.isLoading ? (
                     <div className="px-2 py-3 text-sm text-[#888]">Loading...</div>
+                  ) : activitiesList.isError ? (
+                    <Button size="sm" variant="secondary" onClick={() => void activitiesList.refetch()}>Retry notifications</Button>
                   ) : activitiesList.data?.length ? (
                     <div className="max-h-[300px] space-y-1 overflow-y-auto">
                       {activitiesList.data.map(activity => (
                         <div key={activity._id} className="flex items-start gap-3 rounded-[8px] p-2 text-sm hover:bg-[#f5f5f5]">
-                          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#ffe0d6] font-bold">
-                            <img src={activity.actorId?.avatar || fallbackAvatar(activity.actorId?.name, "TEACHER")} alt="avatar" className="size-full object-cover" />
-                          </div>
+                          <WorkspaceAvatar name={activity.actorId?.name} src={activity.actorId?.avatar} size={32} className="mt-0.5 text-xs" />
                           <div className="min-w-0 flex-1">
                             <p className="text-[#333]">
-                              <span className="font-semibold">{activity.actorId?.name}</span> {formatAction(activity.action)} {activity.assignmentId?.name ? <span className="font-medium text-black">"{activity.assignmentId.name}"</span> : ""}
+                              <span className="font-semibold">{activity.actorId?.name}</span> {formatAction(activity.action)} {activity.assignmentId?.name && <span className="font-medium text-black">{activity.assignmentId.name}</span>}
                             </p>
                             <p className="mt-0.5 text-[11px] text-[#888]">{formatRelativeTime(activity.createdAt)}</p>
                           </div>
@@ -207,14 +201,12 @@ export function AppShell({ children, title = "Assignment" }: { children: ReactNo
                 </div>
               )}
             </div>
-            <button onClick={() => setProfileOpen((open) => !open)} className="hidden items-center gap-2 sm:flex" aria-label="Open profile menu" aria-expanded={profileOpen}>
-              <div className="flex size-9 items-center justify-center rounded-full bg-[#ffe0d6] text-xs font-bold overflow-hidden">
-                <img src={user?.avatar || fallbackAvatar(user?.name, session.data?.role)} alt="avatar" className="size-full object-cover" />
-              </div>
-              <span className="text-sm font-semibold">{user?.name || "John Doe"}</span>
+            <button onClick={() => { setProfileOpen((open) => !open); setNotificationsOpen(false); }} className="hidden items-center gap-2 md:flex" aria-label="Account options" aria-expanded={profileOpen}>
+              <WorkspaceAvatar name={user?.name} src={user?.avatar} size={36} className="text-xs" />
+              <span className="text-sm font-semibold">{user?.name || "Account"}</span>
               <ChevronDown size={16} />
             </button>
-            <button onClick={() => setProfileOpen((open) => !open)} aria-label="Open profile menu" className="md:hidden"><Menu size={22} /></button>
+            <button onClick={() => { setProfileOpen((open) => !open); setNotificationsOpen(false); }} aria-expanded={profileOpen} aria-label="Account options" className="grid size-10 place-items-center rounded-full bg-[#fafafa] md:hidden"><Menu size={22} /></button>
             {profileOpen && (
               <div className="absolute right-4 top-[66px] z-30 w-52 rounded-[8px] bg-white p-2 shadow-surface">
                 <p className="truncate px-3 py-2 text-xs text-[#777]">{user?.email || "Teacher account"}</p>
@@ -222,51 +214,36 @@ export function AppShell({ children, title = "Assignment" }: { children: ReactNo
                 <Link onClick={() => setProfileOpen(false)} href="/workspace/members" className="block rounded-[7px] px-3 py-2 text-sm hover:bg-[#f3f3f3]">Members</Link>
                 <button
                   className="mt-1 block w-full rounded-[7px] px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
-                  onClick={async () => {
-                    await apiRequest("/auth/logout", { method: "POST" });
-                    router.replace("/auth/login");
-                    router.refresh();
-                  }}
+                  disabled={logout.isPending}
+                  onClick={() => logout.mutate()}
                 >
-                  Log out
+                  {logout.isPending ? "Logging out…" : "Log out"}
                 </button>
+                {logout.isError && <p role="alert" className="px-3 py-2 text-xs text-red-800">{logout.error.message}</p>}
               </div>
             )}
           </div>
         </header>
-        {showMobileSubHeader && (
-          <div className="mx-3 flex items-center gap-3 py-2 md:hidden">
-            <button onClick={() => router.back()} className="flex size-9 items-center justify-center rounded-full text-[#333]" aria-label="Go back">
-              <ArrowLeft size={20} />
-            </button>
-            <h1 className="flex-1 text-center text-base font-semibold">{mobileSubTitle}</h1>
-            <div className="size-9" />
-          </div>
-        )}
-        <main className="min-w-0 flex-1 px-3 pb-5 md:px-8 md:pb-8">{children}</main>
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 px-3 pb-5 md:px-6 md:pb-8">{children}</main>
       </div>
 
       <nav
+        aria-label="Mobile workspace navigation"
         className={cn(
-          "app-navigation z-20 h-[72px] items-center justify-around rounded-[22px] bg-[#171717] text-white shadow-surface md:hidden",
+          "app-navigation z-20 h-[68px] items-center justify-around rounded-2xl bg-[#263e32] text-white shadow-surface md:hidden",
           contentFirstNavigation ? "mx-3 mb-3 flex" : "fixed bottom-3 left-3 right-3 flex",
         )}
       >
         {mobileNavigation.map(({ href, icon: Icon, label }) => {
           const active = path === href || (href === "/assignments" && path.startsWith("/assignments/") && path !== "/assignments/new");
           return (
-            <Link key={href} href={href} className={cn("flex flex-col items-center gap-1 text-[11px] text-[#707070]", active && "text-white")}>
+            <Link key={href} href={href} aria-current={active ? "page" : undefined} className={cn("flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 rounded-lg px-1 text-[10px] text-[#d5e2d9]", active && "bg-white/10 font-semibold text-white")}>
               <Icon size={18} />
               {label}
             </Link>
           );
         })}
       </nav>
-      {path === "/assignments" && (
-        <Button asChild size="icon" variant="secondary" className="fixed bottom-[98px] right-5 z-10 text-[#f05c38] md:hidden">
-          <Link aria-label="New assignment" href="/assignments/new"><Plus size={20} /></Link>
-        </Button>
-      )}
     </div>
   );
 }

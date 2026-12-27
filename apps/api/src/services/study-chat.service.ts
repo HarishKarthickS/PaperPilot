@@ -62,11 +62,11 @@ export async function createStudyChatSession(actor: Actor, sourceDocumentId: str
 }
 
 export async function getStudyChatSession(actor: Actor, sessionId: string) {
-  const session = await StudyChatSession.findOne({ _id: sessionId, workspaceId: actor.workspaceId }).lean();
+  const session = await StudyChatSession.findOne({ _id: sessionId, workspaceId: actor.workspaceId })
+    .lean<{ sourceDocumentId: unknown } | null>();
   if (!session) throw new ApiError(404, "Chat session not found.");
   const messages = await StudyChatMessage.find({ sessionId }).sort({ createdAt: 1 }).lean();
-  const sourceDocumentId = String((session as { sourceDocumentId: unknown }).sourceDocumentId);
-  const source = await SourceDocument.findById(sourceDocumentId)
+  const source = await SourceDocument.findOne({ _id: session.sourceDocumentId, workspaceId: actor.workspaceId })
     .select("fileName ragIndexStatus")
     .lean();
   return { session, messages, source };

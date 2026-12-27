@@ -8,7 +8,6 @@ import {
 } from "@veda/contracts";
 import { OpenRouter } from "@openrouter/sdk";
 import { z, type ZodType } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { ApiError } from "../utils/http.js";
@@ -185,7 +184,7 @@ async function callOpenRouter(body: ProviderRequest, mode: string) {
   throw new ApiError(502, "AI provider was temporarily unavailable. Please try again shortly.");
 }
 
-async function parseStructuredBody<T>(response: ProviderResponse, schema: ZodType<T, any, any>) {
+async function parseStructuredBody<T>(response: ProviderResponse, schema: ZodType<T>) {
   const content = response.result?.choices?.[0]?.message?.content;
   if (!content) throw new ApiError(502, "AI provider returned an empty assessment.");
 
@@ -209,7 +208,7 @@ async function parseStructuredBody<T>(response: ProviderResponse, schema: ZodTyp
 
 async function parseOrRepairStructuredBody<T>(
   name: string,
-  schema: ZodType<T, any, any>,
+  schema: ZodType<T>,
   prompt: string,
   response: ProviderResponse,
   mode: string,
@@ -237,7 +236,7 @@ async function parseOrRepairStructuredBody<T>(
               "It must match this JSON schema exactly.",
               "CRITICAL: Use double quotes for all property names and string values. Do not use single quotes.",
               "CRITICAL: Do not include unescaped newlines or control characters inside string values. Use \\n for newlines.",
-              JSON.stringify(zodToJsonSchema(schema, { $refStrategy: "none" })),
+              JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" })),
             ].join("\n"),
           },
         ],
@@ -246,7 +245,7 @@ async function parseOrRepairStructuredBody<T>(
           jsonSchema: {
             name,
             strict: true,
-            schema: zodToJsonSchema(schema, { $refStrategy: "none" }),
+            schema: z.toJSONSchema(schema, { target: "draft-7" }),
           },
         },
         temperature: 0.2,
@@ -274,7 +273,7 @@ async function structuredCompletion<T>(name: string, schema: ZodType<T, any, any
       jsonSchema: {
         name,
         strict: true,
-        schema: zodToJsonSchema(schema, { $refStrategy: "none" }),
+        schema: z.toJSONSchema(schema, { target: "draft-7" }),
       },
     },
     temperature: 0.55,

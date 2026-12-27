@@ -1,6 +1,7 @@
 import { deleteCookie, getCookie, setCookie } from "./cookies";
 
 export const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+let refreshInFlight: Promise<unknown> | undefined;
 
 export async function apiRequest<T>(path: string, options?: RequestInit, canRefresh = true): Promise<T> {
   const token = getCookie("veda_access");
@@ -16,7 +17,10 @@ export async function apiRequest<T>(path: string, options?: RequestInit, canRefr
 
   if (response.status === 401 && canRefresh && !path.startsWith("/auth/") && !path.startsWith("/invites/")) {
     try {
-      await apiRequest("/auth/refresh", { method: "POST" }, false);
+      refreshInFlight ??= apiRequest("/auth/refresh", { method: "POST" }, false).finally(() => {
+        refreshInFlight = undefined;
+      });
+      await refreshInFlight;
       return apiRequest<T>(path, options, false);
     } catch {
       // Ignore refresh errors, allow the original 401 flow to continue
@@ -37,7 +41,7 @@ export async function apiRequest<T>(path: string, options?: RequestInit, canRefr
   
   const data = await response.json();
   if (data && typeof data === "object" && "tokens" in data) {
-    const tokens = (data as any).tokens;
+    const tokens = data.tokens as { accessToken?: string; refreshToken?: string } | undefined;
     if (tokens?.accessToken) setCookie("veda_access", tokens.accessToken, 7);
     if (tokens?.refreshToken) setCookie("veda_refresh", tokens.refreshToken, 30);
   }

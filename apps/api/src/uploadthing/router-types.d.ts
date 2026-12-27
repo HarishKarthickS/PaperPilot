@@ -1,6 +1,6 @@
 import type { FileRouter } from "uploadthing/server";
 
-type UploadRouteShape<TInput, TOutput> = FileRouter[string] & {
+type UploadRouteShape<TInput, TOutput> = Omit<FileRouter[string], "$types"> & {
   $types: {
     input: TInput;
     output: TOutput;
@@ -8,9 +8,9 @@ type UploadRouteShape<TInput, TOutput> = FileRouter[string] & {
   };
 };
 
-export type UploadRouter = FileRouter & {
+export type UploadRouter = {
   studyMaterial: UploadRouteShape<
     { sourceDraftId: string },
-    { sourceDocumentId: string; extractionStatus: "queued" | "processing" | "completed" | "failed" }
+    null
   >;
 };

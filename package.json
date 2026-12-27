@@ -20,6 +20,16 @@
     "typescript": "^5.7.3"
   },
   "engines": {
-    "node": ">=20.11.0"
+    "node": ">=20.19.0"
+  },
+  "overrides": {
+    "@effect/platform": "0.97.1",
+    "effect": "3.22.6",
+    "next": {
+      "postcss": "8.5.35"
+    },
+    "bullmq": {
+      "semver": "7.8.6"
+    }
   }
 }
