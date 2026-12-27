@@ -1,4 +1,5 @@
 import { UTApi, UTFile } from "uploadthing/server";
+import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import { PdfExport, SourceDocument } from "../models/index.js";
 import { runPrivateStorageRelease } from "./storage-release.service.js";
@@ -30,6 +31,13 @@ export async function releaseStoredFiles() {
       if (!(await api.updateACL(keys, "private")).success) throw new Error("storage_rollout_acl_update_failed");
     },
     async signedUrl(key) { return (await api.generateSignedURL(key, { expiresIn: 300 })).ufsUrl; },
+    async recordInventory(files) {
+      if (!mongoose.connection.db) throw new Error("storage_rollout_database_unavailable");
+      // Keep the permission inventory in the existing private database, not logs or source control.
+      await mongoose.connection.db.collection("privateStorageReleaseAudits").insertOne({
+        createdAt: new Date(), scope: "PaperPilot referenced source and export objects", files,
+      });
+    },
     async status(url) {
       const response = await fetch(url, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(20_000) });
       const status = response.status;

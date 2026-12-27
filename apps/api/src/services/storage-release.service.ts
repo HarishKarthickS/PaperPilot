@@ -3,6 +3,7 @@ export interface StorageReleaseProvider {
   createPrivateProbe(): Promise<{ key: string; signedUrl: string }>;
   makePrivate(keys: string[]): Promise<void>;
   signedUrl(key: string): Promise<string>;
+  recordInventory(files: { key: string; previousAccess: "public" | "private" }[]): Promise<void>;
   status(url: string): Promise<number>;
   removeProbe(key: string): Promise<void>;
 }
@@ -29,6 +30,15 @@ export async function runPrivateStorageRelease(fileKeys: unknown[], provider: St
   const probe = await provider.createPrivateProbe();
   try {
     await verifyPrivate(probe.key, probe.signedUrl, provider);
+    const inventory: { key: string; previousAccess: "public" | "private" }[] = [];
+    for (const key of keys) {
+      const unsigned = new URL(await provider.signedUrl(key));
+      unsigned.search = "";
+      const status = await provider.status(unsigned.href);
+      if (![200, 206].includes(status) && !denied.has(status)) throw new Error("storage_rollout_inventory_access_unknown");
+      inventory.push({ key, previousAccess: denied.has(status) ? "private" : "public" });
+    }
+    await provider.recordInventory(inventory);
     for (let offset = 0; offset < keys.length; offset += 100) {
       const batch = keys.slice(offset, offset + 100);
       await provider.makePrivate(batch);
