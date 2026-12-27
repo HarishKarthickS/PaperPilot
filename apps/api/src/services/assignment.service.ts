@@ -159,6 +159,9 @@ export async function startGenerationRun(
   if (assignment.sourceDocumentId) {
     const source = await SourceDocument.findOne({ _id: assignment.sourceDocumentId, workspaceId: actor.workspaceId });
     if (source?.extractionStatus !== "completed") {
+      if (source?.storageStatus === "missing") {
+        throw new ApiError(410, "The original study material is unavailable and has no completed text extraction. Create an assignment with a readable document.");
+      }
       throw new ApiError(409, source?.extractionStatus === "failed"
         ? "The study material could not be read. Create an assignment with a readable text document."
         : "Study material is still being analyzed. Try again when it is ready.");

@@ -2,12 +2,12 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, ExternalLink } from "lucide-react";
-import { useState } from "react";
+import React, { useState } from "react";
 import { Badge, Button } from "@veda/ui";
-import { apiRequest } from "@/lib/api";
+import { ApiError, apiRequest } from "@/lib/api";
 
 type Variant = "student" | "teacher";
-type PdfExport = { _id: string; revisionId: string; template: string; variant: Variant; status: "queued" | "processing" | "completed" | "failed" };
+type PdfExport = { _id: string; revisionId: string; template: string; variant: Variant; status: "queued" | "processing" | "completed" | "failed"; storageStatus?: "available" | "missing" };
 const pdfVariants = [
   { value: "student", title: "Student paper", description: "Questions and instructions" },
   { value: "teacher", title: "Teacher answer key", description: "Questions and answers" },
@@ -43,11 +43,14 @@ export function PaperExports({ assignmentId, revisionId }: { assignmentId: strin
   const signedLink = useQuery({
     queryKey: ["pdf-download", assignmentId, artifact?._id],
     queryFn: ({ signal }) => apiRequest<{ ufsUrl: string }>(`${path}/${artifact?._id}/access`, { signal }),
-    enabled: artifact?.status === "completed",
+    enabled: artifact?.status === "completed" && artifact.storageStatus !== "missing",
+    retry: (count, error) => !(error instanceof ApiError && error.status === 410) && count < 2,
     staleTime: 4 * 60_000,
-    refetchInterval: artifact?.status === "completed" ? 4 * 60_000 : false,
+    refetchInterval: (query) => artifact?.status === "completed" && artifact.storageStatus !== "missing" && !(query.state.error instanceof ApiError && query.state.error.status === 410) ? 4 * 60_000 : false,
     gcTime: 0,
   });
+
+  const unavailable = artifact?.storageStatus === "missing" || (signedLink.error instanceof ApiError && signedLink.error.status === 410);
 
   const preparing = request.isPending || artifact?.status === "queued" || artifact?.status === "processing";
   const selection = pdfVariants.find((item) => item.value === variant)!;
@@ -69,6 +72,8 @@ export function PaperExports({ assignmentId, revisionId }: { assignmentId: strin
         <div className="flex flex-wrap items-center gap-2">
           {exports.isError ? (
             <Button variant="secondary" onClick={() => void exports.refetch()}>Reload export status</Button>
+          ) : unavailable ? (
+            <Button disabled={preparing} onClick={() => request.mutate(variant)}>Prepare new PDF</Button>
           ) : artifact?.status === "completed" ? (
             signedLink.isError ? (
               <Button variant="secondary" onClick={() => void signedLink.refetch()}>Refresh PDF link</Button>
@@ -84,6 +89,7 @@ export function PaperExports({ assignmentId, revisionId }: { assignmentId: strin
           )}
         </div>
       </div>
+      {unavailable && <p role="status" className="mt-3 text-sm text-[#7d3c25]">This PDF is unavailable in file storage. The saved revision is preserved; prepare a new PDF to download it.</p>}
       {(request.isError || exports.isError || signedLink.isError || artifact?.status === "failed") && (
         <p role="alert" className="mt-3 text-sm text-red-800">
           {request.error?.message || exports.error?.message || signedLink.error?.message || "The PDF could not be prepared. Try exporting it again."}
